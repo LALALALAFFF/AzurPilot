@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from deploy.api_endpoints import TEMPLATE_PUBLIC_KEY
 from module.cloud.files import atomic_write, read_json, write_json
 from module.cloud.protocol import CloudError, ITEM_ID
+from module.statistics.item_mapping import map_items
 
 HASH = re.compile(r'^[0-9a-f]{64}$')
 DEFAULT_THRESHOLDS = {'formal': 0.92, 'cluster': 0.96, 'margin': 0.03, 'phash_distance': 6, 'color': 30}
@@ -54,19 +55,6 @@ def icon_features(image):
     bits[0] = False
     fingerprint = sum(int(bit) << index for index, bit in enumerate(bits))
     return fingerprint, image.mean((0, 1)), float(np.sqrt(image.var((0, 1)).mean()))
-
-
-def map_items(items, mappings):
-    """Always derive from immutable source IDs, so corrected mappings remain reversible."""
-    mapping = {row['unknown_id']: row for row in mappings}
-    merged = {}
-    for item in items:
-        source = item.get('source_template_id', item['item'])
-        row = mapping.get(source, {})
-        key = row.get('item_id', item['item']), row.get('tag') or item.get('tag') or ''
-        merged[key] = merged.get(key, 0) + item['amount']
-    return [{'item': item, 'tag': tag, 'amount': amount}
-            for (item, tag), amount in sorted(merged.items())]
 
 
 class TemplateCatalog:

@@ -2,7 +2,9 @@
  * @fileoverview 前端应用主入口，初始化主题并挂载 React 根节点。
  */
 
-import { Component, lazy, Suspense, type ReactNode } from 'react'
+import { RemoteAccess } from './pages/RemoteAccess'
+import { StockExchange } from './pages/StockExchange'
+import { Component, lazy, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createHashRouter, RouterProvider, Navigate } from 'react-router-dom'
 import { App } from './app/App'
@@ -14,7 +16,6 @@ import { PluginPage } from './plugins/views'
 import { ThemeWallpaper } from './components/ThemeWallpaper'
 import { applyTheme, getThemePreference } from './app/theme'
 import {installImageLoading} from './app/image-loading'
-import {StockExchangeBoundary,StockExchangeFallback} from './components/StockExchangeBoundary'
 import { translateCurrentUi } from './i18n'
 import './styles/modern.css'
 import './styles/minimal.css'
@@ -42,23 +43,23 @@ const Statistics = lazy(() => import('./pages/Statistics').then(module => ({defa
 const Updater = lazy(() => import('./pages/Updater').then(module => ({default: module.Updater})))
 const Announcement = lazy(() => import('./pages/Announcement').then(module => ({default: module.Announcement})))
 const InterfaceSettings = lazy(() => import('./pages/InterfaceSettings').then(module => ({default: module.InterfaceSettings})))
-const RemoteAccess = lazy(() => import('./pages/RemoteAccess').then(module => ({default: module.RemoteAccess})))
 const Settings = lazy(() => import('./pages/Settings').then(module => ({default: module.Settings})))
 const ConfigManager = lazy(() => import('./pages/ConfigManager').then(module => ({default: module.ConfigManager})))
 const SchedulerProgram = lazy(() => import('./pages/SchedulerProgram').then(module => ({default: module.SchedulerProgram})))
-const StockExchange = lazy(() => import('./pages/StockExchange').then(module => ({default: module.StockExchange})))
 const FleetAnalysis = lazy(() => import('./pages/FleetAnalysis').then(module => ({default: module.FleetAnalysis})))
 const FleetSwitch = lazy(() => import('./pages/FleetSwitch').then(module => ({default: module.FleetSwitch})))
 const Plugins = lazy(() => import('./pages/Plugins').then(module => ({default: module.Plugins})))
 
+// Old bookmarks remain readable without loading a remote client.
 const router = createHashRouter([
-  {path: '/', element: <App/>, errorElement: <ErrorPage/>, children: [{path: 'setup', element: <InstanceSetup/>}, {path: 'announcement', element: <Announcement/>}, {path: 'interface', element: <InterfaceSettings/>}, {path: 'remote', element: <RemoteAccess/>}, {path: 'settings', element: <Settings/>}, {path: 'updater', element: <Updater/>}, {path: 'configs', element: <ConfigManager/>}, {path: 'plugins', element: <Plugins/>}, {path: 'plugins/:pluginId/:pageId', element: <PluginPage/>}]},
+  {path: '/remote', element: <RemoteAccess/>},
+  {path: '/i/:instance/stock-exchange', element: <StockExchange/>},
+  {path: '/', element: <App/>, errorElement: <ErrorPage/>, children: [{path: 'setup', element: <InstanceSetup/>}, {path: 'announcement', element: <Announcement/>}, {path: 'interface', element: <InterfaceSettings/>}, {path: 'settings', element: <Settings/>}, {path: 'updater', element: <Updater/>}, {path: 'configs', element: <ConfigManager/>}, {path: 'plugins', element: <Plugins/>}, {path: 'plugins/:pluginId/:pageId', element: <PluginPage/>}]},
   {path: '/i/:instance', element: <App/>, errorElement: <ErrorPage/>, children: [
     {index: true, element: <Navigate to="overview" replace/>},
     {path: 'overview', element: <Overview/>}, {path: 'task/:task', element: <TaskConfig/>},
     {path: 'plugins/:pluginId/:pageId', element: <PluginPage/>},
     {path: 'resources', element: <Navigate to="../statistics?view=management" replace/>},
-    {path: 'stock-exchange', element: <StockExchangeBoundary><Suspense fallback={<StockExchangeFallback/>}><StockExchange/></Suspense></StockExchangeBoundary>},
     {path: 'logs', element: <Navigate to="../overview" replace/>}, {path: 'statistics', element: <Statistics/>}, {path: 'scheduler', element: <Navigate to="../task/SchedulerProgram" replace/>}, {path: 'settings', element: <Navigate to="/settings" replace/>},
     {path: 'task/SchedulerProgram', element: <SchedulerProgram/>},
     {path: 'fleet', element: <FleetAnalysis key="fleet" unified/>},

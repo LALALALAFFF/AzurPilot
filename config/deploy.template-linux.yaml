@@ -2,13 +2,11 @@ Deploy:
   Git:
     # AzurPilot 仓库地址
     # URL of AzurPilot repository
-    # [国内用户] 使用 'cn' 或 'git://git.pull/AzurPilot' 获得国内镜像加速（内置 CNB 与 GitCode 自动同级分流），
     #           亦可直接指定 'https://cnb.cool/AzurPilot/AzurPilot' ('cnb') 或 'https://gitcode.com/ddl2/AzurPilot' ('gitcode')
-    # [CN user] Use 'cn' or 'git://git.pull/AzurPilot' for domestic mirror acceleration (auto-balanced across CNB & GitCode),
     #           or explicitly set 'https://cnb.cool/AzurPilot/AzurPilot' ('cnb') / 'https://gitcode.com/ddl2/AzurPilot' ('gitcode')
-    # [其他用户] 使用 'https://github.com/wess09/AzurPilot'
-    # [Other] Use 'https://github.com/wess09/AzurPilot'
-    Repository: https://github.com/wess09/AzurPilot
+    # [其他用户] 使用 'https://github.com/LALALALAFFF/AzurPilot'
+    # [Other] Use 'https://github.com/LALALALAFFF/AzurPilot'
+    Repository: https://github.com/LALALALAFFF/AzurPilot.git
     # AzurPilot 分支
     # Branch of AzurPilot
     # [开发者] 使用 'dev'、'app' 等分支体验新功能
@@ -120,8 +118,8 @@ Deploy:
   Update:
     # 启用自动更新和内置更新功能
     # Use auto update and builtin updater feature
-    # 可能会引发问题 https://github.com/wess09/AzurPilot/issues/876
-    # This may cause problem https://github.com/wess09/AzurPilot/issues/876
+    # 可能会引发问题 https://github.com/LALALALAFFF/AzurPilot/issues/876
+    # This may cause problem https://github.com/LALALALAFFF/AzurPilot/issues/876
     EnableReload: true
     # 每隔 X 分钟检查更新
     # Check update every X minute
@@ -129,7 +127,7 @@ Deploy:
     # [Disable] 0
     # [默认] 5
     # [Default] 5
-    CheckUpdateInterval: 5
+    CheckUpdateInterval: 0
     # 定时重启时间
     # Scheduled restart time
     # 如果有更新，AzurPilot 会在此时间每天自动重启并更新，
@@ -140,7 +138,7 @@ Deploy:
     # [Disable] null
     # [默认] 08:00
     # [Default] 08:00
-    AutoRestartTime: 08:00
+    AutoRestartTime: null
 
   Misc:
     # 启用 Discord 富状态展示
@@ -214,7 +212,7 @@ Deploy:
     # [Both 0.0.0.0 and :: support IPv4/IPv6 dual stack]
     # [大多数情况] 默认 '0.0.0.0'
     # [In most cases] Default to '0.0.0.0'
-    WebuiHost: 0.0.0.0
+    WebuiHost: 127.0.0.1
     # --port. 监听的端口
     # --port. Port to listen
     # 可通过 `http://{host}:{port}` 访问 WebUI

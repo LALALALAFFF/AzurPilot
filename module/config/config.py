@@ -277,6 +277,9 @@ class AzurLaneConfig(ConfigUpdater, ManualConfig, GeneratedConfig, ConfigWatcher
             super().__setattr__(arg, value)
         for arg, value in self.__dict__.get('_scheduler_overrides', {}).items():
             super().__setattr__(arg, value)
+        from module.config.local_features import DISABLED
+        for arg, value in DISABLED.items():
+            super().__setattr__(arg, value)
 
 
     @property

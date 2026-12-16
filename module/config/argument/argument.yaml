@@ -532,7 +532,9 @@ DropRecord:
   ZipMethod:
     value: zip
     option: [ bz2, gzip, xz, zip ]
-  CloudUpload: true
+  CloudUpload:
+    value: false
+    display: hide
   ResearchRecord:
     value: upload
     option: [upload, save_and_upload, do_not]
@@ -577,7 +579,9 @@ DropRecord:
   MeowfficerTalent:
     value: do_not
     option: [save, do_not]
-  TelemetryReport: true
+  TelemetryReport:
+    value: false
+    display: hide
 Backup:
   Enable: true
   KeepDays:

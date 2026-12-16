@@ -1972,7 +1972,7 @@ class Cl1Database:
             "items": items,
         }
         if source_items is not None:
-            from module.cloud.catalog import map_items
+            from module.statistics.item_mapping import map_items
             entry['source_items'] = source_items
             entry['item_entries'] = map_items(source_items, [])
         with self._stats_transaction() as conn:
@@ -2016,7 +2016,7 @@ class Cl1Database:
 
     def apply_template_mappings(self, mappings, *, instance=None):
         """Repair history atomically from immutable source IDs using storage abstractions."""
-        from module.cloud.catalog import map_items
+        from module.statistics.item_mapping import map_items
 
         rows = self._list_stats_rows(instance)
         changed = 0

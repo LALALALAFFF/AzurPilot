@@ -24,7 +24,6 @@ export function PluginNavigation({instance, onNavigate, fallback}: NavigationPro
     ...(instance ? [
       {title: ui('nav.overview'), to: base + '/overview'},
       {title: ui('nav.statistics'), to: base + '/statistics'},
-      {title: ui('stock.name'), to: base + '/stock-exchange'},
     ] : []),
     ...plugins.filter(plugin => plugin.enabled).flatMap(plugin =>
       plugin.manifest.pages?.filter(page => page.scope === 'global' || instance).map(page =>

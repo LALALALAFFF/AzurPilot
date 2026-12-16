@@ -1,6 +1,6 @@
 """Starlette 应用工厂模块。
 
-构建包含静态 React 前端页面托管、同源 WebSocket 接口、MCP 挂载与 Android 控制路由的 Starlette 应用。
+构建包含静态 React 前端页面托管、本机 WebSocket 接口与 Android 本机路由的 Starlette 应用。
 """
 
 import argparse
@@ -27,7 +27,7 @@ from module.runtime.password_utils import ensure_password_for_host, is_demo_mode
 from module.runtime.setting import State
 
 
-def create_app(*, root: Path = ROOT, password=None, manage_runtime=True, mount_mcp=True):
+def create_app(*, root: Path = ROOT, password=None, manage_runtime=True, mount_mcp=False):
     """创建并配置完整的 WebUI Starlette 应用。
 
     测试环境下可以关闭真实进程生命周期并使用临时配置目录。
@@ -36,14 +36,13 @@ def create_app(*, root: Path = ROOT, password=None, manage_runtime=True, mount_m
         root (Path, optional): 项目根路径。默认为 ROOT。
         password (str, optional): 访问密码。为 None 时从命令行或部署设置读取。默认为 None。
         manage_runtime (bool, optional): 是否管理调度器和 RPC 生命周期。默认为 True。
-        mount_mcp (bool, optional): 是否挂载 /mcp 端点。默认为 True。
+        mount_mcp (bool, optional): 兼容旧参数，本地版始终不挂载 MCP。
 
     Returns:
         Starlette: 已配置好的 ASGI 应用对象。
     """
     configs = ConfigService(root)
     runtime = RuntimeService(configs)
-    mcp_app = None
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('-k', '--key')
     parser.add_argument('--run', nargs='+')
@@ -64,10 +63,6 @@ def create_app(*, root: Path = ROOT, password=None, manage_runtime=True, mount_m
             if manage_runtime:
                 from module.persistence.database import initialize
                 await asyncio.to_thread(initialize, configs.directory)
-            if ((root / 'cache' / 'stock-exchange').exists()
-                    or (root / 'config' / 'stock-exchange' / 'stocks-v2.json').is_file()):
-                gateway.router.stock_exchange.start()
-            if manage_runtime:
                 from module.api.lifecycle import startup
                 from module.runtime.deploy_settings import parse_run_config
                 from module.runtime.startup_memory import consume_update_restart, startup_runs
@@ -77,34 +72,17 @@ def create_app(*, root: Path = ROOT, password=None, manage_runtime=True, mount_m
                     update_restart = consume_update_restart()
                     runs = startup_runs(runs, update_restart=update_restart)
                 await asyncio.to_thread(startup, runs)
-                if State.deploy_config.DiscordRichPresence:
-                    try:
-                        from module.runtime.discord_presence import init_discord_rpc
-                        init_discord_rpc()
-                    except Exception:
-                        logger.exception('Discord RPC 启动失败，继续运行 WebUI')
             yield
         finally:
             try:
-                # 先禁止 MCP 新操作并等待在途操作结束，再回收共享运行时。
-                if mcp_app is not None:
-                    await mcp_app.state.tools.close()
-            finally:
                 try:
-                    try:
-                        await gateway.router.launcher.close()
-                    finally:
-                        await asyncio.to_thread(gateway.router.close)
+                    await gateway.router.launcher.close()
                 finally:
-                    if manage_runtime:
-                        try:
-                            from module.runtime.discord_presence import async_close_discord_rpc
-                            await async_close_discord_rpc()
-                        except Exception:
-                            logger.exception('Discord RPC 清理失败，继续回收共享运行时')
-                        finally:
-                            from module.api.lifecycle import clearup
-                            await asyncio.to_thread(clearup)
+                    await asyncio.to_thread(gateway.router.close)
+            finally:
+                if manage_runtime:
+                    from module.api.lifecycle import clearup
+                    await asyncio.to_thread(clearup)
 
     dist = root / 'frontend/dist'
 
@@ -116,23 +94,7 @@ def create_app(*, root: Path = ROOT, password=None, manage_runtime=True, mount_m
 
     async def health(request):
         """健康检查接口，返回协议版本及正常状态。"""
-        from module.runtime.remote_cloudflare import cloudflare
-        result = {'status': 'ok', 'protocolVersion': 1}
-        if cloudflare._direct_server is not None:
-            result['device_id'] = cloudflare.identity().load()['device_id']
-        return JSONResponse(result)
-
-    async def remote_probe(request):
-        """在现有 WebUI 端口验证直连候选归属。"""
-        from module.runtime.remote_cloudflare import cloudflare
-        direct = cloudflare._direct_server
-        if direct is None:
-            return JSONResponse({'error': '远程访问未启动'}, status_code=503)
-        try:
-            result = direct.proof(request.query_params.get('challenge', ''))
-        except ValueError:
-            return JSONResponse({'error': '无效探测挑战'}, status_code=400)
-        return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+        return JSONResponse({'status': 'ok', 'protocolVersion': 1})
 
     ROBOTS_TXT_CONTENT = (
         '# AzurPilot WebUI - Private Control Console\n'
@@ -257,7 +219,6 @@ def create_app(*, root: Path = ROOT, password=None, manage_runtime=True, mount_m
         return Response(data, media_type=content_type, headers={'Cache-Control': 'no-cache'})
 
     routes = [Route('/healthz', health),
-              Route('/api/v1/remote/probe', remote_probe),
               Route('/robots.txt', robots_txt),
               Route('/api/v1/background/media', background_media),
               Route('/reports/meowfficer_score', meowfficer_score_report),
@@ -293,12 +254,6 @@ def create_app(*, root: Path = ROOT, password=None, manage_runtime=True, mount_m
         routes.append(Mount('/storage-items/templates', StaticFiles(directory=storage_templates)))
     if storage_items.is_dir():
         routes.append(Mount('/storage-items', StaticFiles(directory=storage_items)))
-    if mount_mcp:
-        from module.mcp.server_sse import configure_auth
-        from module.mcp.server_sse import create_app as create_mcp_app
-        configure_auth(password, public_bind=bool(password))
-        mcp_app = create_mcp_app(configs, runtime, manage_runtime=False)
-        routes.append(Mount('/mcp', mcp_app))
     if State.frontend_dev:
         from module.api.frontend_dev import FrontendDevProxy
         routes.append(Mount('/', FrontendDevProxy()))

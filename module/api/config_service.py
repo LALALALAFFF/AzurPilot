@@ -132,6 +132,9 @@ class ConfigService:
         self.menu = self.read_json(argument / 'menu.json')
         self.translations = self.read_json(root / 'module/config/i18n/zh-CN.json')
         self.template = self.read_json(self.directory / 'template.json')
+        from module.config.local_features import restrict_schema, mask_values
+        restrict_schema(self.args, self.menu)
+        mask_values(self.template)
 
     @staticmethod
     def read_json(path):
@@ -346,6 +349,8 @@ class ConfigService:
             raise ApiError('INVALID_PARAMS', '不支持的界面语言')
         translations = self.translations if language == 'zh-CN' else self.read_json(
             self.root / 'module/config/i18n' / f'{language}.json')
+        from module.config.local_features import local_labels
+        local_labels(translations, language)
         return {'menu': self.menu, 'args': self.args, 'translations': translations}
 
     def _dynamic_options(self, data):
@@ -369,6 +374,8 @@ class ConfigService:
         data, revision = self.read(name)
         # 内部身份不属于参数契约，编辑界面只接收参数组。
         data.pop('_stockInstance', None)
+        from module.config.local_features import mask_values
+        mask_values(data)
         return {'instance': name, 'revision': revision, 'values': data, 'options': self._dynamic_options(data)}
 
     def export(self, name):

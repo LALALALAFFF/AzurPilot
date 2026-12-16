@@ -1,7 +1,4 @@
-"""CL1 数据自动提交模块。
-
-负责收集侵蚀 1 统计数据并定时提交到云端 API。
-"""
+"""保留本地 CL1 数据收集和指标计算，旧上报接口不再执行。"""
 from __future__ import annotations
 
 import hashlib
@@ -12,10 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, Optional
 
-import requests
 
 from module.base.device_id import get_device_id
-from module.base.api_client import ApiClient
 from module.logger import logger
 from module.statistics.cl1_database import db as cl1_db
 
@@ -156,72 +151,17 @@ class Cl1DataSubmitter:
             'net_stamina_gain': net_stamina_gain,
         }
     
-    def submit_data(self, data: Dict[str, Any], timeout: int = 10) -> bool:
-        """提交数据到 API。
-
-        Args:
-            data (Dict[str, Any]): 要提交的数据字典。
-            timeout (int): 请求超时时间（秒）。
-
-        Returns:
-            bool: 是否提交成功。
-        """
-        # 委托给ApiClient处理
-        ApiClient.submit_cl1_data(data, timeout=timeout)
-        return True
-    
-    def should_submit(self) -> bool:
-        """检查是否应该提交数据（基于时间间隔判断）。
-
-        Returns:
-            bool: 达到间隔时间则返回 True。
-        """
-        current_time = time.time()
-        if current_time - self._last_submit_time >= self._submit_interval:
-            return True
+    def submit_data(self, data, timeout=10):
         return False
-    
-    def auto_submit(self) -> bool:
-        """自动提交当月数据。
 
-        检查时间间隔，避免频繁提交。
+    def should_submit(self):
+        return False
 
-        Returns:
-            bool: 是否成功提交。
-        """
-        if not self.should_submit():
-            return False
-
-        try:
-            # 收集数据
-            raw_data = self.collect_data()
-
-            # 计算指标
-            metrics = self.calculate_metrics(raw_data)
-
-            # 提交数据
-            success = self.submit_data(metrics)
-
-            if success:
-                self._last_submit_time = time.time()
-
-            return success
-
-        except Exception as e:
-            logger.exception(f'[侵蚀1统计] 自动提交数据失败: {e}')
-            return False
+    def auto_submit(self):
+        return False
 
     def auto_submit_daemon(self):
-        """定时提交守护进程 (生成器函数，用于 task_handler)。
-
-        每次被调用时检查是否需要提交。
-        """
-        while True:
-            try:
-                self.auto_submit()
-            except Exception as e:
-                logger.exception(f'[侵蚀1统计] 自动提交守护进程异常: {e}')
-            yield
+        return iter(())
 
 
 # 全局单例 - 每个实例一个提交器

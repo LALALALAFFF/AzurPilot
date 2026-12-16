@@ -1,7 +1,7 @@
 """
 Web界面更新管理器。
 
-继承 DeployConfig 和 RuntimeGitManager，提供 Alas 的自动更新、Git 操作、
+继承 DeployConfig 和 RuntimeGitManager，提供 Alas 的手动更新、Git 操作、
 依赖同步和版本检查功能。通过后台线程执行更新任务。
 """
 
@@ -11,47 +11,20 @@ import os
 import subprocess
 import threading
 import time
-from typing import Generator, List, Tuple
+from typing import List, Tuple
 
-import requests
 from deploy.atomic import atomic_write
-from deploy.config import (
-    GITHUB_REPOSITORY,
-    GIT_OVER_CDN_FALLBACK_REPOSITORIES,
-    ErrorCodes,
-    ExecutionError,
-)
+from deploy.config import ExecutionError
 from deploy.utils import DEPLOY_CONFIG
-from module.base.retry import retry
 from module.logger import logger
 from module.runtime.config import DeployConfig
 from module.runtime.process_manager import ProcessManager
 from module.runtime.setting import State, mark_dependency_sync_pending
 from module.runtime.startup_memory import mark_update_restart
-from module.runtime.task_handler import TaskHandler, get_next_time
-from module.runtime.update_network import RuntimeGitManager, request_mirror_stable_metadata
-
-
-MIRROR_CHECK_INTERVAL = 30 * 60
-OFFICIAL_UPDATE_REPOSITORIES = frozenset(
-    url.lower() for url in (GITHUB_REPOSITORY, *GIT_OVER_CDN_FALLBACK_REPOSITORIES)
-)
+from module.runtime.update_network import RuntimeGitManager
 
 
 class Updater(DeployConfig, RuntimeGitManager):
-    """Web 界面更新与版本管理控制器。
-
-    继承 DeployConfig 和 RuntimeGitManager，负责检查云端/本地更新、
-    协调进程停止、拉取代码与触发 WebUI 热重载及依赖同步。
-
-    Attributes:
-        state: 当前更新器状态（如 0, 1, "checking", "start", "wait", "run update", "reload", "failed", "cancel"）。
-        event: 更新过程中的同步线程事件。
-        _update_lock: 防止并发执行更新的互斥线程锁。
-        force_update: 是否强制执行更新。
-        _force_update_checking: 是否正在后台检查强制更新标记。
-    """
-
     def __init__(self, file=DEPLOY_CONFIG):
         """初始化更新管理器实例。
 
@@ -62,44 +35,14 @@ class Updater(DeployConfig, RuntimeGitManager):
         self.state = 0
         self.event: threading.Event = None
         self._update_lock = threading.Lock()
-        self.force_update = False
-        self._force_update_checking = False
-        self._mirror_next_check = 0.0
-        self._mirror_latest_version = None
-        self._dev_mirror_next_check = float('-inf')
-        self._dev_mirror_running = False
 
     def alas_kill(self):
         """强制终止当前进程。"""
         import os
         os._exit(1)
 
-    @property
-    def delay(self):
-        """读取配置获取更新检查时间间隔（秒）。
-
-        Returns:
-            更新检查的秒数间隔。
-        """
-        self.read()
-        seconds = int(self.CheckUpdateInterval) * 60
-        if seconds > 0 and self._uses_mirror_version_check():
-            return max(seconds, MIRROR_CHECK_INTERVAL)
-        return seconds
-
-    @property
-    def schedule_time(self):
-        """读取配置获取每日自动重启时间。
-
-        Returns:
-            若配置了 AutoRestartTime 则返回 datetime.time 对象，否则返回 None。
-        """
-        self.read()
-        t = self.AutoRestartTime
-        if t is not None:
-            return datetime.time.fromisoformat(t)
-        else:
-            return None
+    delay = 0
+    schedule_time = None
 
     def execute_output(self, command) -> str:
         """执行 Shell 命令并返回标准输出。
@@ -144,365 +87,6 @@ class Updater(DeployConfig, RuntimeGitManager):
             return logs[0]
         else:
             return logs
-
-    def _check_cloud_force_update(self) -> bool:
-        """检查云端强制更新开关。
-
-        Returns:
-            若允许强制更新返回 True，否则返回 False 或 None。
-        """
-        return self.cloud_force_update_enabled()
-
-    def _uses_mirror_version_check(self) -> bool:
-        """Only the official desktop master sources share the Mirror stable RID."""
-        if self.Branch != 'master' or os.environ.get('AZURPILOT_ANDROID') == '1':
-            return False
-        if self.MirrorChyan or self.GitOverCdn:
-            return True
-        return self._is_official_update_repository()
-
-    def _is_official_update_repository(self) -> bool:
-        repository = self.Repository.rstrip('/').removesuffix('.git').lower()
-        return repository in OFFICIAL_UPDATE_REPOSITORIES
-
-    def _check_mirror_version(self) -> str:
-        """Return a verdict, or 'failed' when the original source must decide."""
-        client = self.mirrorchyan_client
-        try:
-            current = client.current_version_name()
-            now = time.monotonic()
-            if now >= self._mirror_next_check:
-                self._mirror_next_check = now + MIRROR_CHECK_INTERVAL
-                self._mirror_latest_version = None
-                data = client.request_latest(current_version=current, check_only=True)
-                if data is not None:
-                    latest = data['version_name'].strip()
-                    try:
-                        if len(latest) == 14 and latest.isascii():
-                            datetime.datetime.strptime(latest, '%Y%m%d%H%M%S')
-                            self._mirror_latest_version = latest
-                    except ValueError:
-                        pass
-            latest = self._mirror_latest_version
-            if not current or latest is None:
-                return 'failed'
-            if latest == current:
-                return 'uptodate'
-            if self.MirrorChyan:
-                # Mirror downloads can follow a deliberate Git Pack rollback.
-                return 'behind'
-            if latest < current:
-                # A slow mirror or a local commit is not a Git downgrade.
-                return 'failed'
-            try:
-                client.git_command('merge-base', '--is-ancestor', 'HEAD', 'refs/remotes/origin/master', timeout=10)
-            except (OSError, subprocess.SubprocessError):
-                # Local commits, forks, and ambiguous shallow histories are
-                # still handled by the existing Git/CDN update path.
-                return 'failed'
-            return 'behind'
-        finally:
-            client.close()
-
-    def _check_update(self, *, keep_pending=False) -> bool:
-        """执行核心更新检测逻辑，比较远程分支与本地提交。
-
-        Returns:
-            若有可用更新返回 True (或 1)，否则返回 False (或 0)。
-        """
-        self.state = "checking"
-
-        force_update = self._check_cloud_force_update()
-        self.force_update = force_update is True
-        if force_update is None:
-            logger.warning("强制更新开关不可访问，按关闭处理")
-
-        if self._uses_mirror_version_check():
-            status = self._check_mirror_version()
-            if status == "uptodate":
-                logger.info("无更新")
-                return False
-            elif status == "behind":
-                logger.info("有新更新可用")
-                return True
-            else:
-                # 失败时回退到 git pull
-                pass
-
-        if State.deploy_config.GitOverCdn:
-            client = self.goc_client
-            try:
-                status = client.get_status()
-            finally:
-                client.close()
-            if status == "uptodate":
-                logger.info("无更新")
-                return False
-            elif status == "behind":
-                logger.info("有新更新可用")
-                return True
-            else:
-                # 失败时回退到 git pull
-                pass
-
-        source = "origin"
-        # gitcode 等镜像会对固定 git UA 返回 418，改用随机 UA 重试
-        try:
-            self._fetch_with_retry(source, self.Branch, max_retry=3, delay=1)
-        except ExecutionError:
-            logger.warning("Git获取失败")
-            return keep_pending
-
-        log = self.execute_output(
-            f'"{self.git}" log --not --remotes={source}/* -1 --oneline'
-        )
-        if log:
-            logger.info(
-                f"[WebUI-更新] 无法在上游找到本地提交 {log.split()[0]}，跳过更新"
-            )
-            return False
-
-        sha1, _, _, message = self.get_commit(f"..{source}/{self.Branch}")
-
-        if sha1:
-            logger.info("有新更新可用")
-            logger.info(f"{sha1[:8]} - {message}")
-            return True
-        else:
-            logger.info("无更新")
-            return False
-
-    def _check_update_(self) -> bool:
-        """通过 Git API 检查更新（已弃用）。
-
-        Returns:
-            有更新返回 1，无更新返回 0。
-        """
-        self.state = "checking"
-        r = self.Repository.split("/")
-        owner = r[3]
-        repo = r[4]
-        if "gitee" in r[2]:
-            base = "https://gitee.com/api/v5/repos/"
-            headers = {}
-            token = self.config["ApiToken"]
-            if token:
-                para = {"access_token": token}
-        else:
-            base = "https://api.github.com/repos/"
-            headers = {"Accept": "application/vnd.github.v3.sha"}
-            para = {}
-            token = self.config["ApiToken"]
-            if token:
-                headers["Authorization"] = "token " + token
-
-        try:
-            list_commit = requests.get(
-                base + f"{owner}/{repo}/branches/{self.Branch}",
-                headers=headers,
-                params=para,
-                timeout=15,
-            )
-        except Exception as e:
-            logger.exception(e)
-            logger.warning("检查更新失败")
-            return 0
-
-        if list_commit.status_code != 200:
-            logger.warning(f"检查更新失败，状态码 {list_commit.status_code}")
-            return 0
-        try:
-            sha = list_commit.json()["commit"]["sha"]
-        except Exception as e:
-            logger.exception(e)
-            logger.warning("解析返回JSON时检查更新失败")
-            return 0
-
-        local_sha, _, _, _ = self._get_local_commit()
-
-        if sha == local_sha:
-            logger.info("无更新")
-            return 0
-
-        try:
-            get_commit = requests.get(
-                base + f"{owner}/{repo}/commits/" + local_sha,
-                headers=headers,
-                params=para,
-                timeout=15,
-            )
-        except Exception as e:
-            logger.exception(e)
-            logger.warning("检查更新失败")
-            return 0
-
-        if get_commit.status_code != 200:
-            # 开发者本地未推送的提交
-            logger.info(
-                f"[WebUI-更新] 无法在上游找到本地提交 {local_sha[:8]}，跳过更新"
-            )
-            return 0
-
-        logger.info(f"更新 {sha[:8]} 可用")
-        return 1
-
-    def _check_update_thread(self, *, keep_pending=False):
-        """在后台线程中执行更新检查。"""
-        try:
-            result = self._check_update(keep_pending=keep_pending)
-            self.state = result
-            if result and self.force_update:
-                logger.info("强制更新开关已开启，立即执行更新")
-                self.run_update()
-        except Exception as e:
-            logger.exception(e)
-            self.state = int(keep_pending)
-
-    def _check_force_update_thread(self):
-        """已有更新时，在后台线程仅检查强制更新开关以保留前端状态。"""
-        try:
-            force_update = self._check_cloud_force_update()
-            self.force_update = force_update is True
-            if self.force_update:
-                logger.info("强制更新开关已开启，立即执行已检测到的更新")
-                self.run_update()
-        except Exception as e:
-            logger.exception(e)
-        finally:
-            self._force_update_checking = False
-
-    def check_update(self, *, refresh_pending=False) -> bool:
-        """触发更新检查线程；启动新线程时返回 True。"""
-        # 安卓宿主编排更新（WS updater + 自带自动热更开关），运行时自身不再定时轮询，
-        # 避免宿主与运行时两套更新调度相互抢占。
-        # The Android host orchestrates updates, so the runtime must not self-poll.
-        if os.environ.get('AZURPILOT_ANDROID') == '1':
-            return False
-        refresh = refresh_pending and self.state == 1 and self._uses_mirror_version_check()
-        if not self._force_update_checking and (self.state in (0, "failed", "finish") or refresh):
-            self.state = "checking"
-            threading.Thread(
-                target=self._check_update_thread,
-                kwargs={'keep_pending': refresh},
-                daemon=True
-            ).start()
-            return True
-        elif self.state == 1 and not self._force_update_checking:
-            self._force_update_checking = True
-            threading.Thread(
-                target=self._check_force_update_thread,
-                daemon=True,
-            ).start()
-            return True
-        return False
-
-    def _request_dev_mirror(self):
-        try:
-            request_mirror_stable_metadata()
-        finally:
-            self._dev_mirror_running = False
-
-    def _schedule_dev_mirror(self, now: float, delay: int):
-        """Schedule a credential-free observation, independent of version checks."""
-        if delay <= 0 or self.Branch != 'dev' or self.MirrorChyan or not self._is_official_update_repository():
-            return
-        if self._dev_mirror_running or now < self._dev_mirror_next_check:
-            return
-        self._dev_mirror_running = True
-        self._dev_mirror_next_check = now + max(delay, MIRROR_CHECK_INTERVAL)
-        try:
-            threading.Thread(target=self._request_dev_mirror, daemon=True).start()
-        except RuntimeError:
-            self._dev_mirror_running = False
-
-    def check_update_loop(self) -> Generator:
-        """按配置周期调度更新检查，强制更新仅影响发现更新后的执行。
-
-        Yields:
-            生成器状态对象供调度器流转。
-        """
-        th: TaskHandler
-        th = yield
-        next_check = 0.0
-        while True:
-            now = time.monotonic()
-            if now >= next_check:
-                seconds = self.delay
-                use_mirror = seconds > 0 and self._uses_mirror_version_check()
-                if use_mirror and now < self._mirror_next_check:
-                    # The request can start after the scheduler's previous tick.
-                    next_check = self._mirror_next_check
-                else:
-                    if use_mirror:
-                        self.check_update(refresh_pending=True)
-                    elif seconds > 0 and self.check_update() is True:
-                        self._schedule_dev_mirror(now, seconds)
-                    next_check = now + max(1, seconds)
-            th._task.delay = 1
-            yield
-
-    @retry(ExecutionError, tries=3, delay=5, logger=None)
-    def git_install(self):
-        """执行 Git 源码拉取与安装，失败自动重试。"""
-        if os.environ.get('AZURPILOT_ANDROID') == '1':
-            return self._android_git_install()
-        return super().git_install()
-
-    def _android_git_install(self):
-        """安卓镜像以浅克隆 + 分离 HEAD 落地，无法走通用 pull 流程。
-
-        优先 Mirror 酱 Git Pack，其次国内镜像源逐个浅拉取并硬重置到目标提交；
-        与本机内置 Node.js 的前端本地编译配套，不再依赖预构建 dist。
-
-        The Android image is a shallow, detached-HEAD checkout, so the generic
-        pull/ff-only path cannot apply. Try MirrorChyan, then shallow-fetch each
-        domestic mirror and hard-reset onto the target commit.
-        """
-        if self.MirrorChyan:
-            client = self.mirrorchyan_client
-            try:
-                if client.update():
-                    return True
-            finally:
-                client.close()
-            logger.warning('MirrorChyan update failed, falling back to Git')
-
-        from deploy.config import GIT_OVER_CDN_FALLBACK_REPOSITORIES
-
-        sources = []
-        if self.GitOverCdn:
-            sources.extend(GIT_OVER_CDN_FALLBACK_REPOSITORIES)
-        if self.Repository not in sources:
-            sources.append(self.Repository)
-        failures = []
-        for repo in sources:
-            try:
-                self._android_shallow_reset(repo, self.Branch)
-                return True
-            except ExecutionError as error:
-                failures.append(f'{repo}: {error}')
-                logger.warning(f'Android shallow update from {repo} failed, trying next source')
-        raise ExecutionError(
-            ErrorCodes.COMMAND_FAILED,
-            'All Android update sources failed: ' + '; '.join(failures),
-        )
-
-    def _android_shallow_reset(self, repo, branch):
-        """从单个源浅拉取目标分支并硬重置到 FETCH_HEAD（保留用户配置等未跟踪文件）。"""
-        git = f'"{self.git}" -c http.userAgent={self.git_user_agent()}'
-        if not self.execute(f'{git} remote set-url origin {repo}', allow_failure=True):
-            self.execute(f'{git} remote add origin {repo}', allow_failure=True)
-        # A stalled mirror must release the update transaction for the next source.
-        try:
-            subprocess.run(
-                [self.git, '-c', f'http.userAgent={self.git_user_agent()}',
-                 '-c', 'http.lowSpeedLimit=1', '-c', 'http.lowSpeedTime=20',
-                 'fetch', '--depth', '1', 'origin', branch],
-                env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'}, check=True, timeout=90,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise ExecutionError(ErrorCodes.COMMAND_FAILED, 'Android Git fetch failed') from exc
-        self.execute(f'{git} reset --hard FETCH_HEAD')
 
     def update(self):
         """执行实际的代码拉取与更新。
@@ -757,41 +341,9 @@ class Updater(DeployConfig, RuntimeGitManager):
         """触发父进程的 WebUI 重载事件。"""
         State.restart_event.set()
 
-    def schedule_update(self) -> Generator:
-        """按定时计划调度自动更新与检查任务。
-
-        Yields:
-            生成器状态对象供调度器流转。
-        """
-        th: TaskHandler
-        th = yield
-        if self.schedule_time is None:
-            th.remove_current_task()
-            yield
-        th._task.delay = get_next_time(self.schedule_time)
-        yield
-        while True:
-            self.check_update()
-            if self.state != 1:
-                th._task.delay = get_next_time(self.schedule_time)
-                yield
-                continue
-            if State.restart_event is None:
-                yield
-                continue
-            if not self.run_update():
-                self.state = "failed"
-            th._task.delay = get_next_time(self.schedule_time)
-            yield
-
     def cancel(self):
         """取消当前正在等待的更新流程。"""
         self.state = "cancel"
 
 
 updater = Updater()
-
-if __name__ == "__main__":
-    pass
-    # if updater.check_update():
-    updater.update()

@@ -98,7 +98,7 @@ def _install_dependencies(command, directory, flags, method, registries=_NPM_REG
     """按顺序尝试安装源，优先使用 npm 的下载缓存。"""
     from module.logger import logger
 
-    args = [method, '--no-audit', '--no-fund', '--prefer-offline', '--include=dev', '--include=optional']
+    args = [method, '--no-audit', '--no-fund', '--offline', '--include=dev', '--include=optional']
     if method == 'install':
         args.extend(('--package-lock', '--no-save'))
     for index, registry in enumerate(registries):

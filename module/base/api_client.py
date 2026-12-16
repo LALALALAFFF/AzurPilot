@@ -22,7 +22,6 @@ class ApiClient:
     FALLBACK_DOMAIN = API_BASE_URL
     
     # API端点路径
-    CL1_DATA_PATH = '/api/v2/post/cl1'
     ANNOUNCEMENT_PATH = '/api/v2/get/notice/data.json'
 
     # 公告检查间隔（秒），1.5分钟 = 90秒
@@ -167,77 +166,8 @@ class ApiClient:
         return outcome.get('value')
     
     @staticmethod
-    def _submit_cl1_data(data: Dict[str, Any], timeout: int):
-        """内部方法：提交 CL1 统计数据。
-        
-        Args:
-            data (dict[str, Any]): 数据字典。
-            timeout (int): 超时时间（秒）。
-        """
-        try:
-            # 如果没有任何战斗数据,不提交
-            if data.get('battle_count', 0) == 0:
-                logger.info('无CL1战斗数据可提交')
-                return
-            
-            logger.info(f'[基础-API] 提交CL1数据 {data.get("month", "unknown")}...')
-            logger.attr('战斗次数', data.get('battle_count', 0))
-            logger.attr('明石遭遇次数', data.get('akashi_encounters', 0))
-            logger.attr('明石出现概率', f"{data.get('akashi_probability', 0):.2%}")
-            
-            payload = ApiClient.cl1_payload(data)
-            success, status_code, response_text = ApiClient._post_with_fallback(
-                ApiClient.CL1_DATA_PATH,
-                payload,
-                timeout=timeout
-            )
-            
-            if success:
-                import json
-                acknowledgement = json.loads(response_text)
-                if (not isinstance(acknowledgement, dict)
-                        or acknowledgement.get('schema_version') != 2
-                        or acknowledgement.get('request_id') != payload['request_id']
-                        or (acknowledgement.get('accepted') is not True
-                            and acknowledgement.get('duplicate') is not True)):
-                    logger.warning('[基础-API] CL1 回执无效，等待下次快照提交')
-                    return False
-                logger.info('[基础-API] CL1 数据提交成功')
-                return True
-            else:
-                logger.warning(f'[基础-API] CL1 数据提交失败: {response_text}')
-                return False
-
-        except Exception as e:
-            logger.exception(f'[基础-API] CL1 数据提交异常: {e}')
-            return False
-
-    @staticmethod
-    def cl1_payload(data: Dict[str, Any]) -> Dict[str, Any]:
-        """Send raw monthly counters; the main statistics service computes derived metrics."""
-        return {
-            'request_id': data.get('request_id') or str(uuid.uuid4()),
-            'device_id': data['device_id'],
-            'instance_id': data['instance_id'],
-            'month': data['month'],
-            'collected_at': data.get('collected_at') or datetime.now(timezone.utc).isoformat(),
-            'battle_count': data['battle_count'],
-            'akashi_encounters': data.get('akashi_encounters', 0),
-            'akashi_ap': data.get('akashi_ap', data.get('net_stamina_gain', 0)),
-        }
-    
-    @classmethod
-    def submit_cl1_data(cls, data: Dict[str, Any], timeout: int = 10):
-        """提交 CL1 统计数据（异步执行）。
-
-        仅上传经过哈希处理的设备 ID 与统计指标，不包含原始硬件敏感信息。
-
-        Args:
-            data (dict[str, Any]): 包含 device_id 和统计数据的字典。
-            timeout (int): 请求超时时间（秒），默认 10 秒。
-        """
-        from module.base.async_executor import async_executor
-        return async_executor.submit(cls._submit_cl1_data, data, timeout)
+    def submit_cl1_data(data, timeout=10):
+        return False
 
     @classmethod
     def get_announcement(cls, timeout: int = 1, current_id: int = None) -> Optional[Dict[str, Any]]:

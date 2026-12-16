@@ -1,3 +1,4 @@
+import local_policy  # noqa: F401 - install before runtime imports
 from deploy.patch import pre_checks
 
 pre_checks()

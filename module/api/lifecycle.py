@@ -6,7 +6,6 @@
 from module.logger import logger
 from module.ocr.rpc import stop_ocr_server_process
 from module.runtime.process_manager import ProcessManager
-from module.runtime.remote_access import RemoteAccess
 from module.runtime.setting import State
 from module.runtime.startup_memory import record_running
 from module.runtime.task_handler import TaskHandler
@@ -17,8 +16,7 @@ task_handler = TaskHandler()
 def startup(runs=None):
     """初始化共享进程登记与可选后台服务。
 
-    启动自动检查更新任务、定时更新计划、OCR 独立服务（若配置启用）、
-    SSH 远程访问保活以及指定实例的调度器进程。
+    启动本地 OCR 和调度器，不安排更新或远程访问。
 
     Args:
         runs (list[str], optional): 随 WebUI 启动自动运行的实例名称列表。默认为 None。
@@ -26,15 +24,10 @@ def startup(runs=None):
     from module.runtime.updater import updater
     State.init()
     updater.event = State.manager.Event()
-    if updater.delay > 0:
-        task_handler.add(updater.check_update_loop(), 1)
-    task_handler.add(updater.schedule_update(), 86400)
     task_handler.start()
     if State.deploy_config.StartOcrServer:
         from module.ocr.rpc import start_ocr_server_process
         start_ocr_server_process(State.deploy_config.OcrServerPort)
-    if State.deploy_config.EnableRemoteAccess:
-        task_handler.add(RemoteAccess.keep_ssh_alive(), 60)
     ProcessManager.restart_processes(instances=runs, ev=updater.event)
 
 
@@ -50,7 +43,7 @@ def clearup():
     with State.cleanup_lock:
         if State._clearup:
             return True
-        actions = [task_handler.stop, stop_ocr_server_process, RemoteAccess.kill_ssh_process]
+        actions = [task_handler.stop, stop_ocr_server_process]
         success = True
         try:
             running = ProcessManager.running_instances()

@@ -36,6 +36,8 @@ _QUIC_CACHE = QuicSharedCache(max_size=12288)
 
 
 def _prepare(url, headers, download):
+    if urlsplit(url).hostname not in ('localhost', '127.0.0.1', '::1'):
+        raise exceptions.ConnectionError('External HTTP disabled in local mode')
     headers = CaseInsensitiveDict(headers or {})
     if download:
         # Preserve functional overrides such as Range and Accept-Encoding: identity.

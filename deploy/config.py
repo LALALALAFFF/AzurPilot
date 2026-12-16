@@ -2,24 +2,10 @@ import random
 import sys
 from typing import Optional, Union
 
-from deploy.geo import get_country_code
+from maintain import URL as GITHUB_REPOSITORY
 from deploy.config_transaction import DeployConfigTransaction
 from deploy.logger import logger
 from deploy.utils import *
-
-
-GIT_OVER_CDN_REPOSITORY = 'git://git.pull/AzurPilot'
-GIT_OVER_CDN_FALLBACK_REPOSITORIES = [
-    'https://cnb.cool/AzurPilot/AzurPilot',
-    'https://gitcode.com/ddl2/AzurPilot',
-]
-GIT_OVER_CDN_FALLBACK_REPOSITORY = GIT_OVER_CDN_FALLBACK_REPOSITORIES[1]
-
-
-def choose_fallback_repository() -> str:
-    """在可用的国内镜像源（CNB 与 GitCode）之间分流，避免单一镜像源流量过大引发风控。"""
-    return random.choice(GIT_OVER_CDN_FALLBACK_REPOSITORIES)
-GITHUB_REPOSITORY = 'https://github.com/wess09/AzurPilot'
 
 
 class ErrorCodes:
@@ -130,11 +116,6 @@ class DeployConfig(DeployConfigTransaction, ConfigModel):
         self.template_file = get_deploy_template()
         self.config = {}
         self.config_template = {}
-        self._github_location_checked = False
-        # 地区查询可能等待网络；预读仅用于查询，事务内仍重新读取最新配置。
-        values = {**poor_yaml_read(self.template_file), **poor_yaml_read(self.file)}
-        self._github_country_code = (get_country_code()
-                                     if values.get('Repository') == GITHUB_REPOSITORY else None)
         self.read()
 
         self.show_config()
@@ -152,68 +133,16 @@ class DeployConfig(DeployConfigTransaction, ConfigModel):
         logger.info(f"Rest of the configs are the same as default")
 
     def config_redirect(self):
-        """部署配置重定向，处理旧配置到新配置的迁移。
-
-        每次 `read()` 之后必须调用。
-        """
-        self.config.pop('AutoUpdate', None)
-        self._redirect_github_repository()
-        if self.Repository in [
-            'https://gitee.com/LmeSzinc/AzurLaneAutoScript',
-            'https://gitee.com/lmeszinc/azur-lane-auto-script-mirror',
-            'https://e.coding.net/llop18870/alas/AzurLaneAutoScript.git',
-            'https://e.coding.net/saarcenter/alas/AzurLaneAutoScript.git',
-            'https://git.saarcenter.com/LmeSzinc/AzurLaneAutoScript.git',
-            'git://git.lyoko.io/AzurLaneAutoScript',
-            'https://gitcode.com/ZhangMusan/AzurLaneAutoScript',
-            'https://gitcode.com/nerom/AzurLaneAutoScript',
-            'https://gitee.com/wqeaxc/AzurLaneAutoScript1',
-            'https://git.nanoda.work/git/AzurLaneAutoScript',
-            'https://git.nanoda.work/git/AzurPilot',
-            'https://git.nanoda.work',
-        ]:
-            object.__setattr__(self, 'Repository', GIT_OVER_CDN_REPOSITORY)
-            self.config['Repository'] = GIT_OVER_CDN_REPOSITORY
-        if self.PypiMirror in [
-            'https://pypi.tuna.tsinghua.edu.cn/simple'
-        ]:
-            object.__setattr__(self, 'PypiMirror', 'https://mirrors.aliyun.com/pypi/simple')
-            self.config['PypiMirror'] = 'https://mirrors.aliyun.com/pypi/simple'
-
-        # 绕过 webui.config.DeployConfig.__setattr__()，不写入 deploy.yaml
-        super().__setattr__(
-            'GitOverCdn',
-            self.Repository in ['cn', GIT_OVER_CDN_REPOSITORY] and self.Branch == 'master'
-        )
-        super().__setattr__(
-            'MirrorChyan',
-            (bool(getattr(self, 'UseMirrorChyan', False)) or self.Repository == 'mirrorchyan')
-            and self.Branch == 'master'
-        )
-        if self.Repository in ['global']:
-            super().__setattr__('Repository', 'https://github.com/wess09/AzurPilot')
-        if self.Repository in ['cn', GIT_OVER_CDN_REPOSITORY, 'mirrorchyan']:
-            super().__setattr__('Repository', choose_fallback_repository())
-        if self.Repository in ['cnb']:
-            super().__setattr__('Repository', GIT_OVER_CDN_FALLBACK_REPOSITORIES[0])
-        if self.Repository in ['gitcode']:
-            super().__setattr__('Repository', GIT_OVER_CDN_FALLBACK_REPOSITORIES[1])
-
-    def _redirect_github_repository(self):
-        """为官方 GitHub 源一次性选择适合当前网络的更新镜像。"""
-        if self._github_location_checked or self.Repository != GITHUB_REPOSITORY:
-            return
-
-        self._github_location_checked = True
-        country_code = self._github_country_code
-        if country_code == 'cn':
-            logger.info('检测到中国大陆网络，切换至国内 Git 更新源')
-            object.__setattr__(self, 'Repository', GIT_OVER_CDN_REPOSITORY)
-            self.config['Repository'] = GIT_OVER_CDN_REPOSITORY
-        elif country_code is None:
-            logger.warning('无法检测网络所在国家，保留 GitHub 更新源')
-        else:
-            logger.info('当前网络不在中国大陆，保留 GitHub 更新源')
+        """Legacy settings cannot opt back into remote services or automatic updates."""
+        policy = dict(Repository=GITHUB_REPOSITORY, Branch='master', AutoUpdate=False,
+                      UseMirrorChyan=False, MirrorChyanCdk=None, CheckUpdateInterval=0,
+                      AutoRestartTime=None, EnableRemoteAccess=False, DiscordRichPresence=False, CDN=False, WebuiHost='127.0.0.1')
+        for key, value in policy.items():
+            if key in self.config:
+                self.config[key] = value
+            object.__setattr__(self, key, value)
+        object.__setattr__(self, 'GitOverCdn', False)
+        object.__setattr__(self, 'MirrorChyan', False)
 
     def filepath(self, key):
         """根据配置键获取绝对文件路径。

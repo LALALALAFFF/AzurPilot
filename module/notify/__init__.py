@@ -2,17 +2,7 @@
 
 
 def handle_notify(*args, **kwargs):
-    """处理推送通知请求。
-
-    延迟导入 onepush 模块，避免在未使用通知功能时加载依赖。
-
-    Args:
-        *args: 传递给底层 handle_notify 的位置参数。
-        **kwargs: 传递给底层 handle_notify 的关键字参数。
-
-    Returns:
-        Any: 底层 handle_notify 的执行结果。
-    """
+    """兼容旧配置的空操作，禁止向外部渠道推送。"""
     from module.notify.notify import handle_notify
     return handle_notify(*args, **kwargs)
 

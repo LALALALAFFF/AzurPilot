@@ -9,7 +9,6 @@ from module.persistence.database import configured_database
 from module.api import background_service as background
 from module.api import protocol as p
 from module.api import search_service as search
-from module.api import remote_service as remote
 from module.api.plugin_service import PluginService
 from module.runtime.process_manager import ProcessManager
 
@@ -53,8 +52,6 @@ class Router:
         self._scheduler_programs = None
         self._opsi_simulator = None
         self._opsi_simulator_lock = threading.Lock()
-        self._stock_exchange = None
-        self._stock_exchange_lock = threading.Lock()
         self.access_password = ''
         self.background_token = secrets.token_urlsafe(32)
         self.plugin_token = secrets.token_urlsafe(32)
@@ -96,9 +93,9 @@ class Router:
             'mind.plan': Method(p.CultivationParams, lambda x: self.mind.plan(x.instance, x.revision, x.ship_ids, x.target_level), data_channel=True),
             'mind.import': Method(p.MindFileParams, lambda x: self.mind.import_file(x.instance, x.filename, x.content), data_channel=True),
             'mind.recognize': Method(p.MindFileParams, lambda x: self.mind.recognize(x.instance, x.filename, x.content), data_channel=True),
-            'stock.status': Method(p.InstanceParams, lambda x: self.stock_exchange.status(x.instance)),
-            'stock.rebuild': Method(p.StockRebuildParams, lambda x: self.stock_exchange.rebuild(x.instance, x.confirm, x.scope), True),
-            'stock.register': Method(p.StockRegisterParams, lambda x: self.stock_exchange.register(x.instance, x.username, x.noticeVersion), True),
+            'stock.status': Method(p.InstanceParams, self.disabled_service),
+            'stock.rebuild': Method(p.StockRebuildParams, self.disabled_service, True),
+            'stock.register': Method(p.StockRegisterParams, self.disabled_service, True),
             'scheduler.start': Method(p.InstanceParams, lambda x: runtime.start(x.instance), True),
             'scheduler.stop': Method(p.InstanceParams, lambda x: runtime.stop(x.instance), True),
             'scheduler.program.catalog': Method(p.InstanceParams, lambda x: self.programs.catalog(x.instance), data_channel=True),
@@ -123,10 +120,10 @@ class Router:
                                              self.meowfficer_clear_report, True),
             'statistics.resources': Method(p.StatisticsParams, lambda x: runtime.statistics(x.instance, x.days, x.resource), data_channel=True),
             'settings.get': Method(p.Params, self.settings),
-            'remote.pair.create': Method(p.Params, lambda _: remote.create_pairing(), True),
-            'remote.pair.status': Method(p.RemotePairingParams, lambda x: remote.pairing_status(x.id)),
-            'remote.clients': Method(p.Params, lambda _: remote.clients()),
-            'remote.revoke': Method(p.RemoteClientParams, lambda x: remote.revoke(x.id), True),
+            'remote.pair.create': Method(p.Params, self.disabled_service, True),
+            'remote.pair.status': Method(p.RemotePairingParams, self.disabled_service),
+            'remote.clients': Method(p.Params, self.disabled_service),
+            'remote.revoke': Method(p.RemoteClientParams, self.disabled_service, True),
             'settings.patch': Method(p.DeployParams, self.save_settings, True),
             'startup.get': Method(p.InstanceParams, self.get_startup),
             'startup.set': Method(p.StartupParams, self.set_startup, True),
@@ -195,18 +192,11 @@ class Router:
         """回收离线模拟线程，不触发游戏任务。"""
         if self._opsi_simulator is not None:
             self._opsi_simulator.manager.close()
-        if self._stock_exchange is not None:
-            self._stock_exchange.close()
 
-    @property
-    def stock_exchange(self):
-        """按需加载行动力同步服务，普通页面不会发起远端请求。"""
-        with self._stock_exchange_lock:
-            if self._stock_exchange is None:
-                from module.api.stock_exchange_service import StockExchangeService
-                self._stock_exchange = StockExchangeService(self.configs)
-                self._stock_exchange.start()
-            return self._stock_exchange
+    @staticmethod
+    def disabled_service(_params):
+        """保留旧版 API 签名，防止旧客户端重新启动远程或交易服务。"""
+        raise p.ApiError('FEATURE_DISABLED', '本地版已禁用远程控制和模拟炒股')
 
     @property
     def accounts(self):
@@ -363,10 +353,6 @@ class Router:
             if self._opsi_simulator is not None and self._opsi_simulator.manager.status(params.instance)['running']:
                 raise p.ApiError('SIMULATOR_RUNNING', '请先中断大世界模拟器再删除实例')
             result = self.configs.delete(params.instance, params.revision)
-            if self._stock_exchange is not None:
-                # 配置删除只撤销股票同步监视；身份检查留给茗交所自身。
-                with self._stock_exchange.lock:
-                    self._stock_exchange.monitors.discard(params.instance)
             if self._opsi_simulator is not None:
                 self._opsi_simulator.manager.discard(params.instance)
             from module.runtime.account_vault import OPERATIONS
@@ -397,7 +383,6 @@ class Router:
             dict: 部署设置表单元数据与字段值。
         """
         from module.runtime.deploy_settings import deploy_settings_schema
-        from module.runtime.remote_access import remote_access_status
         result = deploy_settings_schema(self.configs.translate)
         # 密码和 CDK 只写不读，前端留空表示保持原值。
         for group in result['groups']:
@@ -406,6 +391,7 @@ class Router:
                     field['value'] = ''
                     field['type'] = 'password'
         # 远程访问地址不属于设置，但设置页要展示，一并带回。
+        from module.runtime.remote_access import remote_access_status
         result['remote'] = remote_access_status()
         return result
 

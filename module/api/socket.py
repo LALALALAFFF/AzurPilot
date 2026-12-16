@@ -70,6 +70,9 @@ class Gateway:
         Args:
             ws: Starlette WebSocket 连接对象。
         """
+        if not self.is_local(ws):
+            await ws.close(code=1008)
+            return
         origin = ws.headers.get('origin')
         # WebSocket 不受浏览器 CORS 保护，必须在升级前验证来源。
         if origin:
@@ -88,7 +91,7 @@ class Gateway:
         self.connections += 1
         self.data_connections += is_data
         try:
-            await Session(self, ws, self.is_local(ws), channel).run()
+            await Session(self, ws, True, channel).run()
         finally:
             self.connections -= 1
             self.data_connections -= is_data
@@ -97,7 +100,7 @@ class Gateway:
     def is_local(ws: WebSocket) -> bool:
         """判定客户端是否为本机直连。
 
-        启动器内嵌窗口与本机浏览器免密访问，其余远程客户端仍需密码。
+        仅允许启动器内嵌窗口与本机浏览器直连。
 
         Args:
             ws: Starlette WebSocket 连接对象。
@@ -127,23 +130,13 @@ class Gateway:
         count, until = self.failures.get(peer, (0, 0))
         if until > now:
             raise ApiError('RATE_LIMITED', '登录尝试过于频繁，请稍后重试')
-        from module.runtime.remote_cloudflare import RemoteIdentity
-        directory = getattr(getattr(self.router, 'configs', None), 'directory', None)
-        paired = RemoteIdentity(directory).accepts(password) if isinstance(directory, Path) else False
-        if not paired and not secrets.compare_digest(password.encode(), self.password.encode()):
+        if not secrets.compare_digest(password.encode(), self.password.encode()):
             count += 1
             self.failures[peer] = (count, now + min(60, count * 2))
             if len(self.failures) > 1024:
                 self.failures.popitem(last=False)
             raise ApiError('UNAUTHORIZED', '访问密码不正确')
         self.failures.pop(peer, None)
-        return paired
-
-    def paired_authorized(self, token: str) -> bool:
-        """在后续请求与心跳时重新检查配对，阻止已撤销会话继续操作。"""
-        from module.runtime.remote_cloudflare import RemoteIdentity
-        directory = getattr(getattr(self.router, 'configs', None), 'directory', None)
-        return RemoteIdentity(directory).accepts(token) if isinstance(directory, Path) else False
 
 
 class Session:
@@ -181,7 +174,6 @@ class Session:
         self.gateway, self.ws = gateway, ws
         self.channel = channel
         self.authorized = local or not bool(gateway.password)
-        self.paired_token = ''
         self.queue = asyncio.Queue(maxsize=32)
         self.subscription = SubscribeParams(topics=[])
         self.sequence = 0
@@ -196,8 +188,6 @@ class Session:
         self.logs_changed = asyncio.Event()
         self.preview_changed = asyncio.Event()
         self.preview_pending = None
-        self.stock_changed = asyncio.Event()
-        self.stock_update = {}
         self.notification_changed = asyncio.Event()
         self.notification_pending: list[dict] = []
 
@@ -277,7 +267,7 @@ class Session:
         tasks = [writer, reader]
         if self.channel != 'data':
             tasks.extend(asyncio.create_task(producer()) for producer in (
-                self.producer, self.stock_producer, self.notification_producer))
+                self.producer, self.notification_producer))
         if self.channel != 'control':
             tasks.extend(asyncio.create_task(producer()) for producer in (self.log_producer, self.preview_producer))
         session = {'authRequired': not self.authorized, 'protocolVersion': 1}
@@ -391,9 +381,7 @@ class Session:
                 request = Request.model_validate(decoded)
                 if size > 1024 * 1024 and request.method not in ('mind.import', 'mind.recognize'):
                     raise ApiError('INVALID_REQUEST', '请求超过 1 MiB 限制')
-                if request.method in ('stock.register', 'stock.status'):
-                    self.requests -= 1
-                if self.requests > 30 and request.method not in ('stock.register', 'stock.status'):
+                if self.requests > 30:
                     raise ApiError('RATE_LIMITED', '请求过于频繁')
                 request_id = request.id
                 if request.method == 'accounts.manage' and not self.gateway.is_local(self.ws) and self.ws.url.scheme != 'wss':
@@ -411,14 +399,9 @@ class Session:
                 elif request.method == 'auth.login':
                     params = AuthParams.model_validate(request.params)
                     peer = self.ws.client.host if self.ws.client else 'unknown'
-                    paired = self.gateway.authenticate(peer, params.password)
-                    self.paired_token = params.password if paired else ''
+                    self.gateway.authenticate(peer, params.password)
                     self.authorized = True
                     result = {'authenticated': True}
-                elif self.paired_token and not self.gateway.paired_authorized(self.paired_token):
-                    self.authorized = False
-                    self.paired_token = ''
-                    raise ApiError('UNAUTHORIZED', '配对已撤销，请重新配对')
                 elif not self.authorized:
                     raise ApiError('UNAUTHORIZED', '请先登录')
                 elif request.method == 'events.subscribe':
@@ -431,6 +414,8 @@ class Session:
                         raise ApiError('LOCAL_ONLY', '启动器状态只允许本机读取')
                     if any(topic not in ('instances', 'notifications', 'launcher', 'plugins') for topic in subscription.topics):
                         self.gateway.router.configs.path(subscription.instance)
+                    if 'stock' in subscription.topics:
+                        raise ApiError('FEATURE_DISABLED', '本地版已禁用模拟炒股')
                     self.subscription = subscription
                     self.cache.clear()
                     self.log_cursor = 0
@@ -438,7 +423,6 @@ class Session:
                     self.topic_seen.clear()
                     self.logs_changed.set()
                     self.preview_changed.set()
-                    self.stock_changed.set()
                     result = {'topics': subscription.topics, 'instance': subscription.instance}
                 else:
                     if request.method == 'system.ping':
@@ -544,42 +528,6 @@ class Session:
                     raise
                 except Exception:
                     pass
-
-    async def stock_producer(self):
-        """交易所提交事件直接唤醒 WebSocket，不占用请求处理线程。"""
-        loop = asyncio.get_running_loop()
-        unsubscribe = None
-
-        def changed(data):
-            if data.get('instance') not in (None, self.subscription.instance):
-                return
-            if not loop.is_closed():
-                def wake():
-                    self.stock_update.update(data)
-                    self.stock_changed.set()
-                with contextlib.suppress(RuntimeError):
-                    loop.call_soon_threadsafe(wake)
-
-        try:
-            while True:
-                await self.stock_changed.wait()
-                self.stock_changed.clear()
-                subscription = self.subscription
-                if not self.authorized or 'stock' not in subscription.topics:
-                    if unsubscribe:
-                        unsubscribe()
-                        unsubscribe = None
-                    self.stock_update = {}
-                    continue
-                if unsubscribe is None:
-                    service = await asyncio.to_thread(lambda: self.gateway.router.stock_exchange)
-                    unsubscribe = service.subscribe(changed)
-                update, self.stock_update = self.stock_update, {}
-                if subscription is self.subscription:
-                    await self.event('stock', {**update, 'instance': subscription.instance})
-        finally:
-            if unsubscribe:
-                unsubscribe()
 
     async def log_producer(self):
         """日志生产者协程。

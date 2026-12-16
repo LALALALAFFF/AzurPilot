@@ -10,7 +10,7 @@ import { getLayout, subscribeLayout } from './layout'
 import {NavHandle} from './NavHandle'
 import {TabBarResizeHandle} from './TabBarResizeHandle'
 import {SidebarResizeHandle} from './SidebarResizeHandle'
-import { ArrowRight, Cat, ChartNoAxesCombined, CirclePause, CirclePlay, Download, ExternalLink, FileJson, Globe, LayoutDashboard, LoaderCircle, Megaphone, Menu, Palette, Puzzle, Settings2, Ship, WifiOff, X } from 'lucide-react'
+import { ArrowRight, ChartNoAxesCombined, CirclePause, CirclePlay, Download, ExternalLink, FileJson, LayoutDashboard, LoaderCircle, Megaphone, Menu, Palette, Puzzle, Settings2, Ship, WifiOff, X } from 'lucide-react'
 import { api } from '../api/client'
 import { editor } from '../config/editors'
 import {bulkAction, bulkTargets} from './instanceBulk'
@@ -52,7 +52,7 @@ import type { NavigationProps, ShellProps } from '../themes/definition'
  */
 
 /* 现代外壳下也要显示居中页名的顶层路由。 */
-const PRIMARY_NAV_PATHS = ['/announcement', '/updater', '/interface', '/remote', '/configs', '/settings', '/plugins']
+const PRIMARY_NAV_PATHS = ['/announcement', '/updater', '/interface', '/configs', '/settings', '/plugins']
 const SETUP_PATH = '/setup'
 
 function ModernNavigation({instance, onNavigate, announcementUnread, updateAvailable}: NavigationProps) {
@@ -63,16 +63,14 @@ function ModernNavigation({instance, onNavigate, announcementUnread, updateAvail
       <NavLink to={base + '/overview'} onClick={onNavigate}><LayoutDashboard size={17}/>{ui('nav.overview')}</NavLink>
       <NavLink to={base + '/statistics'} onClick={onNavigate}><ChartNoAxesCombined size={17}/>{ui('nav.statistics')}</NavLink>
       <NavLink to={base + '/fleet'} onClick={onNavigate}><Ship size={17}/>{t('Menu.FleetManagement.name')}</NavLink>
-      <NavLink to={base + '/stock-exchange'} onClick={onNavigate}><Cat size={17}/>{ui('stock.name')}</NavLink>
     </> : <>
       <NavLink to="/announcement" onClick={onNavigate}><Megaphone size={17}/>{ui('nav.announcement')}{announcementUnread && <span className="tiny-dot red"/>}</NavLink>
       <NavLink to="/updater" onClick={onNavigate}><Download size={17}/>{ui('nav.updater')}{updateAvailable && <span className="tiny-dot teal"/>}</NavLink>
       <NavLink to="/interface" onClick={onNavigate}><Palette size={17}/>{ui('nav.interface')}</NavLink>
       <NavLink to="/plugins" onClick={onNavigate}><Puzzle size={17}/>{ui('nav.plugins')}</NavLink>
-      <NavLink to="/remote" onClick={onNavigate}><Globe size={17}/>{ui('nav.remote')}</NavLink>
       <NavLink to="/configs" onClick={onNavigate}><FileJson size={17}/>{ui('nav.configs')}</NavLink>
       <NavLink to="/settings" onClick={onNavigate}><Settings2 size={17}/>{ui('nav.settings')}</NavLink>
-      <a className="nav-open-source" href="https://github.com/wess09/AzurPilot" target="_blank" rel="noreferrer" onClick={onNavigate}><ExternalLink size={17}/>{ui('nav.openSource')}</a>
+      <a className="nav-open-source" href="https://github.com/LALALALAFFF/AzurPilot" target="_blank" rel="noreferrer" onClick={onNavigate}><ExternalLink size={17}/>{ui('nav.openSource')}</a>
     </>}
     <PluginLinks instance={instance} onNavigate={onNavigate}/>
   </nav>
@@ -190,11 +188,10 @@ export function App() {
   const subscribedInstance = current?.name ?? null
   const taskMatch = location.pathname.match(/\/task\/([^/]+)/)
   const currentTask = taskMatch ? taskMatch[1] : null
-  const stockExchange = location.pathname.endsWith('/stock-exchange')
   const currentTaskLabel = currentTask ? taskLabel(currentTask, ui, t) : ''
   const pluginManager = location.pathname === '/plugins'
   const globalPlugin = location.pathname.startsWith('/plugins/')
-  const activeSection = pluginManager ? ui('nav.plugins') : location.pathname === '/announcement' ? ui('nav.announcement') : location.pathname === '/settings' ? ui('nav.settings') : location.pathname === '/interface' ? ui('nav.interface') : location.pathname === '/remote' ? ui('nav.remote') : location.pathname === '/updater' ? ui('nav.updater') : location.pathname === '/configs' ? ui('nav.configs') : ''
+  const activeSection = pluginManager ? ui('nav.plugins') : location.pathname === '/announcement' ? ui('nav.announcement') : location.pathname === '/settings' ? ui('nav.settings') : location.pathname === '/interface' ? ui('nav.interface') : location.pathname === '/updater' ? ui('nav.updater') : location.pathname === '/configs' ? ui('nav.configs') : ''
   const Shell = useThemeComponent('Shell', ModernShell)
   const {plugins} = usePlugins()
   const {pluginId, pageId} = useParams()
@@ -229,17 +226,14 @@ export function App() {
   }, [connection, empty, entryPath, instancesLoaded, instances, location.pathname, navigate])
   useEffect(() => {
     if (connection !== 'ready') return
-    const topics: Array<'notifications' | 'instances' | 'launcher' | 'stock' | 'overview' | 'logs' | 'preview' | 'plugins'> = ['notifications', 'instances', 'plugins']
+    const topics: Array<'notifications' | 'instances' | 'launcher' | 'overview' | 'logs' | 'preview' | 'plugins'> = ['notifications', 'instances', 'plugins']
     if (['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)) topics.push('launcher')
     if (subscribedInstance) {
-      if (stockExchange) topics.push('stock')
-      else {
-        topics.push('overview', 'logs')
-        if (previewEnabled) topics.push('preview')
-      }
+      topics.push('overview', 'logs')
+      if (previewEnabled) topics.push('preview')
     }
     void api.request('events.subscribe', {instance: subscribedInstance, topics}).catch(error => notify(error.message, true))
-  }, [subscribedInstance, connection, notify, previewEnabled, stockExchange])
+  }, [subscribedInstance, connection, notify, previewEnabled])
   // 「有可用更新」的角标，这里统一算一次。
   const updateAvailable = Boolean(update.data?.available)
   // 现代顶栏的第三列是居中的页面名：实例页写任务名，无实例时写导航项名。

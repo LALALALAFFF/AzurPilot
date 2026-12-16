@@ -12,7 +12,7 @@ export { triggerCardStaggerMotion } from './cardMotion'
 type NavDirection = 'forward' | 'back' | 'fade'
 
 // 侧栏顶层导航的展示顺序：同深度页面之间用它判断横向方向（向右 = forward）。
-const PRIMARY_NAV_ORDER = ['/updater', '/interface', '/remote', '/configs', '/settings']
+const PRIMARY_NAV_ORDER = ['/updater', '/interface', '/configs', '/settings']
 // 实例内一级页的展示顺序：与顶层导航一样用于同深度互跳的横向方向判断；
 // 这些页挂在实例路径前缀之下，orderIndex 对本表改用 endsWith 匹配。
 const INSTANCE_PAGE_ORDER = ['/overview', '/resources', '/statistics', '/fleet']

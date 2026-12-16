@@ -2,16 +2,15 @@
  * @fileoverview 系统版本更新与 Git 提交历史检查页面。
  */
 
-import { useCallback, useEffect, useState } from 'react'
-import { useNavigate, useOutletContext } from 'react-router-dom'
-import { ArrowDown, ArrowUp, Check, CircleAlert, Copy, Download, ExternalLink, GitBranch, GitCommitHorizontal, RefreshCw, Settings, TriangleAlert, X } from 'lucide-react'
+import { useCallback, useState } from 'react'
+import { useOutletContext } from 'react-router-dom'
+import { ArrowDown, ArrowUp, Check, CircleAlert, Copy, Download, GitBranch, GitCommitHorizontal, RefreshCw, TriangleAlert, X } from 'lucide-react'
 import { api } from '../api/client'
 import type { UpdaterState } from '../app/updater'
 import { useApp, useConnection } from '../app/context'
 import { usePageRead } from '../app/usePageRead'
-import { ActionGroup, Empty, Modal, PageTitle, Panel, PanelBody, PanelHeading } from '../components/ui'
+import { ActionGroup, Empty, PageTitle, Panel, PanelHeading } from '../components/ui'
 import { LoadBoundary } from '../components/ui/load-boundary'
-import { Switch } from './settings-ui/switch'
 import { localeForLanguage, type UiKey } from '../i18n'
 import {FleetVirtualList} from './FleetVirtualViews'
 import './Updater.css'
@@ -29,31 +28,11 @@ const states: Record<string, UiKey> = {idle: 'updater.state.idle', android: 'upd
 export function Updater() {
   const {data, error: statusError, refresh} = useOutletContext<UpdaterState>()
   const {ui} = useApp()
-  const navigate = useNavigate()
   const connection = useConnection()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [confirmMismatch, setConfirmMismatch] = useState(false)
   const [copiedSha, setCopiedSha] = useState('')
-  const [mcEnabled, setMcEnabled] = useState(Boolean(data?.mirrorChyanEnabled))
-  const [mcSaving, setMcSaving] = useState(false)
-  useEffect(() => {
-    if (data?.mirrorChyanEnabled !== undefined) setMcEnabled(data.mirrorChyanEnabled)
-  }, [data?.mirrorChyanEnabled])
   const local = data?.localHead, upstream = data?.upstreamHead
-  async function toggleMirrorChyan(nextEnabled: boolean) {
-    setMcEnabled(nextEnabled)
-    setMcSaving(true); setError('')
-    try {
-      await api.request('settings.patch', {values: {UseMirrorChyan: nextEnabled}})
-      refresh()
-    } catch (err) {
-      setMcEnabled(!nextEnabled)
-      setError((err as Error).message)
-    } finally {
-      setMcSaving(false)
-    }
-  }
   async function act(method: 'updater.fetch' | 'updater.apply' | 'updater.cancel') {
     setBusy(true); setError('')
     try {await api.request(method, {}); refresh()}
@@ -65,21 +44,16 @@ export function Updater() {
     setCopiedSha(sha)
     window.setTimeout(() => setCopiedSha(value => value === sha ? '' : value), 1500)
   }
-  // SHA 不匹配时更新会重置掉本地独有的提交，先弹窗确认再执行（Mirror 酱模式不弹窗）。
-  function requestUpdate() {
-    if (data?.shaMismatch && !data?.mirrorChyanEnabled) setConfirmMismatch(true)
-    else void act('updater.apply')
-  }
   const disabled = busy || connection !== 'ready' || !data || data.busy
   const stateLabel = states[data?.state ?? '']
-  const statusLabel = !local || !upstream ? ui('updater.noVersion') : data?.state === 'failed' ? ui('updater.state.failed') : data?.available && !data.busy ? ui('updater.state.available') : stateLabel ? ui(stateLabel) : data?.state
+  const statusLabel = !local || !upstream ? '尚未手动获取版本' : data?.state === 'failed' ? ui('updater.state.failed') : data?.available && !data.busy ? ui('updater.state.available') : stateLabel ? ui(stateLabel) : data?.state
   return <div className="settings-page">
     {!data?.managedByAndroid && <header className="updater-head">
       <PageTitle title={ui('nav.updater')} placement="screen-reader"/>
       {data && <span className={`updater-head-summary${data.available && !data.busy ? ' update-available' : ''}`}><GitBranch size={14}/>{statusLabel}</span>}
       <ActionGroup>
         <button className="button secondary" disabled={disabled} onClick={() => void act('updater.fetch')}><RefreshCw size={16} className={data?.state === 'fetch' || data?.state === 'checking' ? 'spin' : ''}/>{ui('updater.fetch')}</button>
-        <button className="button primary" disabled={disabled || !data?.canApply} onClick={requestUpdate}><Download size={16}/>{ui('updater.update')}</button>
+        <button className="button primary" disabled={disabled || !data?.canApply} onClick={() => void act('updater.apply')}><Download size={16}/>{ui('updater.update')}</button>
         {data?.canCancel && <button className="button secondary" disabled={busy || connection !== 'ready'} onClick={() => void act('updater.cancel')}><X size={16}/>{ui('updater.cancel')}</button>}
       </ActionGroup>
     </header>}
@@ -107,34 +81,13 @@ export function Updater() {
           </div>
         </Panel>)}
       </div>
-      {!data.mirrorChyanEnabled && (data.shaMismatch ? <p className="mismatch-note" role="alert"><TriangleAlert size={15}/><span>{ui('updater.shaMismatch.banner')}</span></p>
-        : data.ahead > 0 && <p className="muted">{ui('updater.aheadCommits', {count: data.ahead})}</p>)}
-      {!data.managedByAndroid && <Panel className="mirrorchyan-panel">
-        <PanelHeading
-          title={ui('updater.mirrorchyan.title')}
-          actions={<div className="mirrorchyan-head-actions">
-            <a className="mirrorchyan-link" href="https://mirrorchyan.com?source=azurpilot_updater" target="_blank" rel="noreferrer">{ui('updater.mirrorchyan.getCdk')}<ExternalLink size={12}/></a>
-            <Switch aria-label={ui('updater.mirrorchyan.title')} checked={mcEnabled} disabled={mcSaving || connection !== 'ready'} onCheckedChange={next => void toggleMirrorChyan(next)}/>
-          </div>}
-        />
-        <PanelBody className="mirrorchyan-body">
-          <div className="mirrorchyan-row">
-            <button type="button" className="button secondary" onClick={() => navigate('/settings')}><Settings size={14}/>{ui('updater.mirrorchyan.openSettings')}</button>
-          </div>
-        </PanelBody>
-      </Panel>}
-      {!data.managedByAndroid && !data.mirrorChyanEnabled && <CommitList key={JSON.stringify([local, upstream])} local={local} upstream={upstream} branch={data.branch}/>}
-      {confirmMismatch && <Modal title={ui('updater.shaMismatch.title')} onClose={() => setConfirmMismatch(false)}>
-        <p>{ui('updater.shaMismatch.body', {count: data?.ahead ?? 0})}</p>
-        <ul className="mismatch-reasons">
-          <li>{ui('updater.shaMismatch.reasonMirror')}</li>
-          <li>{ui('updater.shaMismatch.reasonLocal')}</li>
-        </ul>
-        <div className="multi-options">
-          <button className="button" onClick={() => setConfirmMismatch(false)}>{ui('common.cancel')}</button>
-          <button className="button primary" disabled={busy} onClick={() => {setConfirmMismatch(false); void act('updater.apply')}}>{ui('updater.shaMismatch.confirm')}</button>
-        </div>
-      </Modal>}
+      {data.shaMismatch && <p className="mismatch-note" role="alert"><TriangleAlert size={15}/>本地与远端已分叉，已禁止覆盖。</p>}
+      <Panel compact>
+        <p>仅“获取更新”会连接 LALALALAFFF/AzurPilot。确认后再应用已获取的版本。</p>
+        <p>回退前请关闭服务，在核心目录运行 <code>python3 maintain.py list</code> 查看记录，
+          运行 <code>python3 maintain.py rollback</code> 回到上一版。</p>
+      </Panel>
+      {!data.managedByAndroid && <CommitList key={JSON.stringify([local, upstream])} local={local} upstream={upstream} branch={data.branch}/>}
     </>}</LoadBoundary>
   </div>
 }

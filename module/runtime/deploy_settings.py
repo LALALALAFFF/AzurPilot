@@ -50,20 +50,13 @@ DEPLOY_GROUPS: tuple[tuple[str, tuple[DeployField, ...]], ...] = (
     (
         "Git",
         (
-            DeployField("Repository"),
-            DeployField("Branch"),
             DeployField("GitExecutable"),
-            DeployField("GitProxy", "nullable_string"),
-            DeployField("SSLVerify", "bool"),
-            DeployField("UseMirrorChyan", "bool"),
-            DeployField("MirrorChyanCdk", "nullable_string"),
         ),
     ),
     (
         "Python",
         (
             DeployField("PythonExecutable"),
-            DeployField("PypiMirror", "nullable_string"),
             DeployField("InstallDependencies", "bool"),
         ),
     ),
@@ -89,34 +82,11 @@ DEPLOY_GROUPS: tuple[tuple[str, tuple[DeployField, ...]], ...] = (
         "Update",
         (
             DeployField("EnableReload", "bool"),
-            DeployField("CheckUpdateInterval", "int"),
-            DeployField("AutoRestartTime", "nullable_string"),
-        ),
-    ),
-    ("Misc", (DeployField("DiscordRichPresence", "bool"),)),
-    (
-        "RemoteAccess",
-        (
-            DeployField("EnableRemoteAccess", "bool"),
-            DeployField("RemoteAccessMode", "select", tuple(REMOTE_ACCESS_MODE_OPTIONS)),
-            DeployField("CloudflareRegistry"),
-            DeployField("RemoteAccessPort", "int"),
-            DeployField("RemoteAccessPublicPort", "int"),
-            DeployField("SSHUser", "nullable_string"),
-            DeployField("SSHServer", "nullable_string"),
-            DeployField("SSHExecutable", "nullable_string"),
-            DeployField("AllowedRedirectHosts", "nullable_string"),
-            DeployField("MaxRedirects", "int"),
-            DeployField("SignalingServer", "nullable_string"),
-            DeployField("StunServers", "nullable_string"),
-            DeployField("TurnServers", "nullable_string"),
-            DeployField("TurnCredentialMode", "select", tuple(TURN_CREDENTIAL_MODE_OPTIONS)),
         ),
     ),
     (
         "Webui",
         (
-            DeployField("WebuiHost"),
             DeployField("WebuiPort", "int"),
             DeployField("Password", "nullable_string"),
             DeployField("WebuiSSLKey", "nullable_string"),

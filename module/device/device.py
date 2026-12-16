@@ -91,7 +91,7 @@ class Device(Screenshot, Control, AppControl, Input):
                 super().__init__(*args, **kwargs)
                 break
             except EmulatorNotRunningError:
-                if not auto_start_emulator:
+                if not auto_start_emulator or not getattr(self.config, 'Error_AdbOfflineRestart', False):
                     raise
                 if trial >= 3:
                     logger.error('[Device] 3 次启动尝试后设备仍离线，交由调用方恢复')

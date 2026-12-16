@@ -215,52 +215,5 @@ class ActionHistory:
             return latest
 
     def synchronize(self, instance, identity, key, binding, remote, accepted, force=False):
-        """常规仅上传未确认的增量；低频月份摘要不一致时补足该月历史。"""
-        from module.api.stock_exchange_identity import make_instance_request
-        with self.lock, self._transaction(instance) as connection:
-            origin = binding['url'] + '\n' + binding['bindingKey']
-            saved = connection.execute("SELECT value FROM metadata WHERE name='origin'").fetchone()
-            if not saved or saved[0] != origin:
-                connection.execute('UPDATE samples SET uploaded=0')
-                connection.execute("INSERT INTO metadata VALUES('origin',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (origin,))
-            if not force and time.monotonic() < self.next_send.get(instance, 0):
-                return
-            rows = connection.execute('SELECT seq,time,total FROM samples WHERE uploaded=0 ORDER BY time').fetchall()
-            try:
-                if rows:
-                    report = make_instance_request(identity, key, 'report', points=[(row[1], row[2]) for row in rows])
-                    report['backfill'] = any(row[1] < (time.time() - 86400) * 1000 for row in rows)
-                    accepted(remote('/v2/instance/report', 'POST', report))
-                    connection.executemany('UPDATE samples SET uploaded=1 WHERE seq=? AND time=? AND total=?', rows)
-                    self.pending[instance] = False
-                    self.next_send[instance] = 0
-                    self.next_check.setdefault(instance, time.monotonic() + 300)
-                    self.failures[instance] = 0
-                    return
-                if not force and time.monotonic() < self.next_check.get(instance, 0):
-                    return
-                # 不用 cursor 证明完整性；摘要可以发现早期缺点、服务器恢复与同毫秒修正。
-                manifest = accepted(remote('/v2/instance/manifest', 'POST', make_instance_request(identity, key, 'manifest')))
-                remote_months = {row['month']: row for row in manifest.get('months', [])}
-                months = [row[0] for row in connection.execute('SELECT DISTINCT month FROM samples ORDER BY month')]
-                mismatch = False
-                checked_months = []
-                for month in months:
-                    points = connection.execute('SELECT time,total FROM samples WHERE month=? ORDER BY time', (month,)).fetchall()
-                    digest = hashlib.sha256(''.join(f'{t}:{ap}\n' for t, ap in points).encode()).hexdigest()
-                    checked_months.append({'month': month, 'count': len(points), 'digest': digest})
-                    actual = remote_months.get(month, {})
-                    if actual.get('count') != len(points) or actual.get('digest') != digest:
-                        connection.execute('UPDATE samples SET uploaded=0 WHERE month=?', (month,))
-                        mismatch = True
-                if not mismatch and 'reconcile' in binding.get('capabilities', []):
-                    accepted(remote('/v2/instance/reconcile', 'POST', make_instance_request(identity, key, 'reconcile', months=checked_months)))
-                self.pending[instance] = mismatch
-                self.next_check[instance] = time.monotonic() + 300
-                self.next_send[instance] = 0
-                self.failures[instance] = 0
-            except (ApiError, OSError, ValueError, TypeError, KeyError):
-                failures = min(self.failures.get(instance, 0) + 1, 6)
-                self.failures[instance] = failures
-                self.next_send[instance] = time.monotonic() + min(60, 2 ** failures)
-                raise
+        """No external synchronization. Historical files remain readable."""
+        return False

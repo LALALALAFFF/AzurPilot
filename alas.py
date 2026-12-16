@@ -1,3 +1,4 @@
+import local_policy  # noqa: F401 - install before runtime imports
 import json
 import os
 import re
@@ -20,7 +21,6 @@ from module.base.runtime_params import (
     EMULATOR_RESTART_INTERVAL_HOURS_DEFAULT,
     RESTART_EMULATOR_OP_TIMEOUT,
 )
-from module.base.ssh import clear_ssh_host_key
 from module.config.config import AzurLaneConfig, TaskEnd
 from module.config.deep import deep_get, deep_set
 from module.config.time_source import now as current_time
@@ -442,10 +442,7 @@ class AzurLaneAutoScript:
 
     def _try_restart_emulator(self, planned=False, *, notify_offline=False):
         """
-        尝试重启模拟器。永不放弃，一直重试。
-
-        不再受 Error_AdbOfflineRestart 开关限制，
-        超过阈值时仅增加等待间隔，不停止重试。
+        故障重启需显式开启，定时重启另由计划开关控制。
         优先使用已缓存的 device 对象，否则根据平台回退创建新实例。
 
         Args:
@@ -456,6 +453,11 @@ class AzurLaneAutoScript:
         Returns:
             bool: 重启成功返回 True，本次重启失败返回 False（调度器会继续尝试）。
         """
+        if planned and not getattr(self.config, 'EmulatorManagement_ScheduledEmulatorRestart', False):
+            return False
+        if not planned and not getattr(self.config, 'Error_AdbOfflineRestart', False):
+            logger.info('[AzurPilot] 故障自动重启模拟器已关闭，保留模拟器现场')
+            return False
         if not planned:
             self.consecutive_adb_offline += 1
             limit = int(self.config.Error_AdbOfflineThreshold)
@@ -976,9 +978,13 @@ class AzurLaneAutoScript:
             task_name (str): 当前任务名。
         """
         is_scheduled = reason == 'force_scheduled_restart'
-        if not is_scheduled and not self.config.Error_HandleError:
+        if is_scheduled and not (getattr(self.config, 'EmulatorManagement_ScheduledEmulatorRestart', False)
+                                 and getattr(self.config, 'EmulatorManagement_ForceScheduledRestart', False)):
+            return
+        if not is_scheduled and (not self.config.Error_HandleError
+                                 or not getattr(self.config, 'Error_AdbOfflineRestart', False)):
             logger.critical(
-                f'[AzurPilot][监护] 任务 `{task_name}` 运行超时，异常处理已关闭，'
+                f'[AzurPilot][监护] 任务 `{task_name}` 运行超时，故障重启未开启，'
                 f'停止当前 AzurPilot 进程，保留模拟器现场'
             )
             # 监护在线程中执行，sys.exit() 无法结束阻塞中的任务主线程。
@@ -1246,7 +1252,7 @@ class AzurLaneAutoScript:
     def checker(self):
         try:
             from module.server_checker import ServerChecker
-            checker = ServerChecker(server=self.config.Emulator_ServerName)
+            checker = ServerChecker(server='disabled')
             return checker
         except Exception as e:
             logger.exception_context(
@@ -1504,7 +1510,7 @@ class AzurLaneAutoScript:
                 with_traceback=False,
             )
             self._check_sensitive_exit(command, e)
-            if self.config.Error_GameStuckRestart:
+            if self.config.Error_GameStuckRestart and getattr(self.config, 'Error_AdbOfflineRestart', False):
                 self.consecutive_game_not_running += 1
                 limit = int(self.config.Error_GameStuckThreshold)
                 logger.warning(
@@ -1537,7 +1543,7 @@ class AzurLaneAutoScript:
             self.save_error_log()
             self._check_sensitive_exit(command, e)
 
-            if self.config.Error_GameStuckRestart:
+            if self.config.Error_GameStuckRestart and getattr(self.config, 'Error_AdbOfflineRestart', False):
                 self.consecutive_game_stuck += 1
                 limit = int(self.config.Error_GameStuckThreshold)
                 logger.warning(f'[AzurPilot] GameStuckError: {self.consecutive_game_stuck}/{limit}')
@@ -1655,7 +1661,9 @@ class AzurLaneAutoScript:
             if self._consume_scheduled_restart(e) is not None:
                 return self._handle_scheduled_restart_interrupt(command, e)
             self._check_error_recovery(command, e)
-            # 模拟器离线或死机，尝试自动重启，永不退出
+            if not getattr(self.config, 'Error_AdbOfflineRestart', False):
+                logger.warning('设备已离线，故障重启未开启，请手动启动模拟器后再运行')
+                return 'offline_disabled'
             logger.error_context(
                 title='模拟器连接中断',
                 reason='任务执行期间无法访问模拟器或 ADB 设备。',
@@ -2395,125 +2403,7 @@ class AzurLaneAutoScript:
         GameManager(config=self.config, device=self.device, task="GameManager").run()
 
     def emulator_manager(self):
-        """执行模拟器管理器任务（支持通过 SSH 执行远程启动/关闭命令）。"""
-        import subprocess
-        # 优先使用 EmulatorInfo 中的 SSH 配置
-        if getattr(self.config, 'EmulatorInfo_EnableRemoteSSH', False):
-            host = getattr(self.config, 'EmulatorInfo_RemoteSSHHost', '')
-            port = getattr(self.config, 'EmulatorInfo_RemoteSSHPort', 22)
-            user = getattr(self.config, 'EmulatorInfo_RemoteSSHUser', '')
-            command = getattr(self.config, 'EmulatorInfo_RemoteStartCommand', '')
-            key = getattr(self.config, 'EmulatorInfo_RemoteSSHPublicKey', '')
-        else:
-            # 回退到 EmulatorManager 配置
-            enable = deep_get(self.config.data, 'EmulatorManager.EmulatorManager.EnableRemoteSSH', False)
-            if not enable:
-                logger.warning('[AzurPilot-SSH] 模拟器管理器设置中未启用远程SSH')
-                return
-
-            host = deep_get(self.config.data, 'EmulatorManager.EmulatorManager.RemoteSSHHost', '')
-            port = deep_get(self.config.data, 'EmulatorManager.EmulatorManager.RemoteSSHPort', 22)
-            user = deep_get(self.config.data, 'EmulatorManager.EmulatorManager.RemoteSSHUser', '')
-            command = deep_get(self.config.data, 'EmulatorManager.EmulatorManager.RemoteStartCommand', '')
-            if not command:
-                command = deep_get(self.config.data, 'EmulatorManager.EmulatorManager.RemoteCommand', '')
-            key = deep_get(self.config.data, 'EmulatorManager.EmulatorManager.RemoteSSHPublicKey', '')
-
-        if not host or not command:
-            logger.warning(f'[AzurPilot-SSH] 远程SSH主机 ({host}) 或远程启动命令 ({command}) 为空，跳过远程SSH命令')
-            return
-
-        logger.hr('远程SSH命令', level=1)
-        target = f'{user}@{host}' if user else host
-        clear_ssh_host_key(host, port)
-        # -n: 禁用标准输入  -T: 禁用伪终端分配  BatchMode: 避免密码提示导致挂起
-        cmd = [
-            'ssh', '-n', '-T', '-p', str(port),
-            '-o', 'StrictHostKeyChecking=no',
-            '-o', f'UserKnownHostsFile={os.devnull}',
-            '-o', f'GlobalKnownHostsFile={os.devnull}',
-            '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
-        ]
-        
-        key_file = None
-        if key and len(key) > 50:
-            import tempfile
-            try:
-                fd, key_file = tempfile.mkstemp()
-                with os.fdopen(fd, 'w') as f:
-                    f.write(key.strip() + '\n')
-                
-                if os.name == 'nt':
-                    import subprocess
-                    user_env = os.environ.get('USERNAME')
-                    subprocess.run(['icacls', key_file, '/reset'], capture_output=True)
-                    subprocess.run(['icacls', key_file, '/inheritance:r'], capture_output=True)
-                    subprocess.run(['icacls', key_file, '/grant:r', f'{user_env}:F'], capture_output=True)
-                else:
-                    os.chmod(key_file, 0o600)
-
-                cmd += ['-i', key_file]
-                logger.info(f'[AzurPilot-SSH] 使用提供的私钥进行认证')
-            except Exception as e:
-                logger.error(f'[AzurPilot-SSH] 创建或保护临时密钥文件失败: {e}')
-
-        cmd += [target, command]
-        logger.info(f'[AzurPilot-SSH] 执行远程命令: {" ".join(cmd)}')
-
-        try:
-            process = subprocess.Popen(
-                cmd, 
-                stdout=subprocess.PIPE, 
-                stderr=subprocess.PIPE, 
-                text=True, 
-                bufsize=1,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-            )
-
-            # 缓存 stderr 输出，仅在失败时打印
-            stderr_content = []
-            import threading
-            
-            def collect_stderr():
-                """收集子进程的标准错误输出。"""
-                for line in process.stderr:
-                    stderr_content.append(line.strip())
-            
-            def collect_stdout():
-                """收集并输出子进程的标准输出。"""
-                for line in process.stdout:
-                    logger.info(f'[AzurPilot-SSH] 远程输出: {line.strip()}')
-
-            stderr_thread = threading.Thread(target=collect_stderr)
-            stdout_thread = threading.Thread(target=collect_stdout)
-            stderr_thread.start()
-            stdout_thread.start()
-
-            try:
-                # 主线程等待进程退出
-                process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                logger.error('[AzurPilot-SSH] 远程SSH命令超时（30秒）')
-                return
-            finally:
-                stderr_thread.join(timeout=5)
-                stdout_thread.join(timeout=5)
-
-            if process.returncode == 0:
-                logger.info('[AzurPilot-SSH] 远程命令执行成功')
-            else:
-                logger.error(f'[AzurPilot-SSH] 远程命令失败，返回码 {process.returncode}')
-                for line in stderr_content:
-                    logger.error(f'[AzurPilot-SSH] 远程错误: {line}')
-        except Exception as e:
-            logger.error(f'[AzurPilot-SSH] 执行远程SSH命令失败: {e}')
-        finally:
-            if key_file and os.path.exists(key_file):
-                try:
-                    os.remove(key_file)
-                except:
-                    pass
+        logger.warning('本地版已禁用远程模拟器控制')
 
     def wait_until(self, future):
         """
@@ -2562,6 +2452,8 @@ class AzurLaneAutoScript:
         if task in ('GotoMain', 'SchedulerRefresh', 'OilControl'):
             # 等待导航和资源检查没有独立任务排期，保持原有系统恢复流程。
             return self._try_restart_emulator()
+        if not getattr(self.config, 'Error_AdbOfflineRestart', False):
+            return False
         if self._record_task_restart(task, False):
             return False
         restarted = self._try_restart_emulator()
@@ -3014,7 +2906,7 @@ class AzurLaneAutoScript:
 
                 # 每任务推送通知（须在 config_generated 刷新前读取）
                 # 定时重启或别处登录引起的计划中断既不算成功也不算故障，不发错误/失败推送。
-                if success is not None and success not in ('scheduled_restart', 'logged_in_elsewhere'):
+                if success is not None and success not in ('scheduled_restart', 'logged_in_elsewhere', 'offline_disabled'):
                     try:
                         if getattr(self.config, 'Scheduler_PushNotification', False):
                             if success == True:
@@ -3032,7 +2924,7 @@ class AzurLaneAutoScript:
                     except Exception:
                         logger.warning('[AzurPilot] 每任务推送通知异常，已跳过')
 
-                if success == 'fleet_rotation_blocked':
+                if success in ('fleet_rotation_blocked', 'offline_disabled'):
                     # 不写 NextRun 或开关，不进入失败重试和空队列回港逻辑。
                     self._stop_daily_summary_scheduler()
                     return False
@@ -3100,6 +2992,11 @@ class AzurLaneAutoScript:
                 # 游戏未运行、设备离线以及仅重启游戏都不应触发业务任务冷却。
                 if task == 'Restart' or success is True or int(self.config.Error_TaskRestartLimit) <= 0:
                     self._record_task_restart(task, success)
+
+                if failed >= 3 and not getattr(self.config, 'Error_AdbOfflineRestart', False):
+                    logger.warning(f'任务 {task} 连续失败，已禁用故障重启，停止调度并保留模拟器现场')
+                    self._stop_daily_summary_scheduler()
+                    return False
 
                 if failed >= 3:
                     # 非敏感任务连续失败：不退出，强制重启模拟器+游戏后继续调度
@@ -3205,8 +3102,11 @@ class AzurLaneAutoScript:
                     except Exception as save_e:
                         logger.warning(f'[AzurPilot] 保存错误日志失败: {save_e}')
 
-                # 尝试重启模拟器
-                logger.warning("[AzurPilot] 尝试通过重启模拟器 + 强制执行 RESTART 任务来恢复...")
+                if not getattr(self.config, 'Error_AdbOfflineRestart', False):
+                    logger.warning('全局故障，已禁用故障重启，停止调度并保留模拟器现场')
+                    self._stop_daily_summary_scheduler()
+                    return False
+                logger.warning("[AzurPilot] 尝试重启模拟器并安排 Restart")
                 try:
                     if isinstance(e, EmulatorNotRunningError):
                         self._try_restart_emulator(notify_offline=True)

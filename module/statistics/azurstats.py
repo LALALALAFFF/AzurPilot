@@ -88,7 +88,7 @@ class DropImage:
         self.save = bool(save)
         self.local = bool(local)
         self.analyze = bool(analyze)
-        self.upload = bool(upload)
+        self.upload = False  # 旧调用兼容，采集与上传分离
         self.collected_at = None
         self.info = info
         self.images = []
@@ -104,7 +104,7 @@ class DropImage:
             image (np.ndarray): 截图图像。
         """
         if self:
-            if self.genre == 'commission' and self.upload:
+            if self.genre == 'commission' and self.analyze:
                 from module.statistics.commission_drop import classify_frame
                 kind = classify_frame(image)
                 if kind == self._commission_kind:
@@ -112,7 +112,7 @@ class DropImage:
                         return
                 if len(self.images) >= 80:
                     self.cloud_capture_valid = False
-                    logger.warning('[云端统计] 委托截图组超过 80 帧，本组仅保留本地记录')
+                    logger.warning('[本地统计] 委托截图超过 80 帧，跳过不完整的掉落明细')
                     return
                 self._commission_kind = kind
             if not self.images:
@@ -123,7 +123,7 @@ class DropImage:
 
     def capture_commission_status(self, image):
         from module.statistics.commission_drop import classify_frame
-        if self.upload and classify_frame(image) in ('done', 'perfect'):
+        if self.analyze and classify_frame(image) in ('done', 'perfect'):
             self.add(image)
 
     def set_combat_count(self, count):
@@ -170,7 +170,7 @@ class DropImage:
         return len(self.images)
 
     def __bool__(self):
-        return self.save or self.local or self.analyze or self.upload
+        return self.save or self.local or self.analyze
 
     def __enter__(self):
         return self
@@ -186,26 +186,7 @@ class DropImage:
 class AzurStats:
     """AzurStats 统计管理核心类，负责掉落截图的保存、解析和数据存储。
 
-    提供两种数据处理路径：
-        - 云端上报：本地识别后发送结构化统计，未知图标直传模板服务。
-        - 本地处理：将截图中的物品信息解析后存入 SQLite 数据库，
-          并生成统计汇总 CSV 文件（如指挥喵 farming 统计）。
-
-    线程安全：
-        使用 _local_lock 和 _record_lock 两个线程锁保护数据库写入操作，
-        支持多线程并发调用。
-
-    类属性:
-        TIMEOUT (int): 请求超时时间（秒）。
-        LOCAL_DB (str): 本地 SQLite 数据库路径。
-        LOCAL_MEOW_CSV (str): 指挥喵 farming 统计 CSV 路径。
-        UNKNOWN_ITEM_FOLDER (str): 未识别物品的定位截图目录。
-
-    Examples:
-        >>> stats = AzurStats(config)
-        >>> with stats.new('opsi_meowfficer_farming') as drop:
-        ...     drop.handle_add(main)
-        # 退出 with 块时自动提交并解析
+    物品信息写入本地 SQLite。截图存档选项独立于统计开关。
     """
 
     TIMEOUT = 20
@@ -222,13 +203,6 @@ class AzurStats:
             config:
         """
         self.config = config
-        from module.statistics.cloud_upload import resume_pending, update_policy
-        update_policy(config)
-        try:
-            resume_pending(config)
-        except Exception as error:
-            # Offline cloud data corruption must not prevent local statistics.
-            logger.warning(f'[云端统计] 待处理队列恢复失败，本地统计继续运行: {error}')
 
     meowofficer_farming_labels = ['侵蚀等级', '上次记录时间', '有效战斗轮数', '平均黄币/轮', '平均金菜/轮', '平均深渊/轮', '平均隐秘/轮']
     meowofficer_farming_map = [
@@ -769,21 +743,21 @@ class AzurStats:
                         identity = read_research_identity(images[0], index)
                         record_research_drop(images[start:end], instance=self.config.config_name,
                                              imgid=f'{filename}:{index}', identity=identity,
-                                             config=self.config if upload else None,
+                                             config=None,
                                              collected_at=collected_at)
                 else:
                     record_research_drop(images, instance=self.config.config_name, imgid=filename,
-                                         config=self.config if upload else None,
+                                         config=None,
                                          collected_at=collected_at)
             except Exception as e:
                 logger.warning(f'[科研统计] 掉落解析失败，跳过本次记录: {type(e).__name__}')
 
-        if upload and genre == 'commission' and cloud_capture_valid:
+        if analyze and genre == 'commission' and cloud_capture_valid:
             try:
                 from module.statistics.commission_drop import record_commission_drops
                 record_commission_drops(images, self.config, collected_at=collected_at)
             except Exception as error:
-                logger.warning(f'[云端统计] 委托上报入队失败，本地统计保留: {type(error).__name__}')
+                logger.warning(f'[本地统计] 委托掉落解析失败: {type(error).__name__}')
 
         return True
 
@@ -792,7 +766,7 @@ class AzurStats:
 
         Args:
             genre (str): 掉落类型（如 'campaign', 'research', 'opsi_obscure'）。
-            method (str | bool, optional): 截图保存与上传方式。默认为 None。
+            method (str | bool, optional): 截图存档方式。默认为 None。
             save (bool): 是否将图像保存至磁盘。默认为 False。
             local (bool | None): 是否解析存入本地数据库。为 None 时根据 genre 自动判定。
             info (str): 附加到文件名的字符串。默认为空。
@@ -814,8 +788,6 @@ class AzurStats:
         if local is None:
             # 截图保存策略与本地统计独立；侵蚀1收益继续由大世界总结记录。
             local = is_opsi_drop_genre(genre)
-        # “不上传”仅关闭云端提交，科研领奖仍需解析到本地统计。
-        analyze = genre == 'research'
-        upload = (getattr(self.config, 'DropRecord_CloudUpload', False) is True
-                  and method_value in ('upload', 'save_and_upload') and genre in ('commission', 'research'))
-        return DropImage(stat=self, genre=genre, save=save, local=local, info=info, analyze=analyze, upload=upload)
+        # 识别并入库与保存截图独立。旧配置中的 upload 只表示不保存截图。
+        analyze = genre in ('research', 'commission')
+        return DropImage(stat=self, genre=genre, save=save, local=local, info=info, analyze=analyze)

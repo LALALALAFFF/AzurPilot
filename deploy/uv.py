@@ -237,6 +237,7 @@ def _resolve_uv(root: Path, bootstrap_uv: Optional[PathLikeArg] = None) -> Path:
 def _uv_python_env(root: Path):
     env = os.environ.copy()
     env.pop("UV_PYTHON", None)
+    env.update(UV_OFFLINE="1", UV_PYTHON_DOWNLOADS="never")
     env["UV_PYTHON_INSTALL_DIR"] = str(venv_python_install_dir(root))
     env["UV_CACHE_DIR"] = str(root / ".uv-cache")
     env.setdefault("UV_NO_PROGRESS", "1")

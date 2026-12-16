@@ -66,16 +66,14 @@ export function TopNavigation({instance, onNavigate, announcementUnread, updateA
       <NavLink to={`${base}/overview`} onClick={onNavigate}>{ui('nav.overview')}</NavLink>
       <NavLink to={`${base}/statistics`} onClick={onNavigate}>{ui('nav.statistics')}</NavLink>
       <NavLink to={`${base}/resources`} onClick={onNavigate}>{ui('nav.resources')}</NavLink>
-      <NavLink to={`${base}/stock-exchange`} onClick={onNavigate}>{ui('stock.name')}</NavLink>
     </>}
     <NavLink to="/announcement" onClick={onNavigate}>{ui('nav.announcement')}{announcementUnread && <span className="text-xs" aria-label={ui('nav.newBadge')}>●</span>}</NavLink>
     <NavLink to="/updater" onClick={onNavigate}>{ui('nav.updater')}{updateAvailable && <span className="text-xs">{ui('nav.newBadge')}</span>}</NavLink>
     <NavLink to="/interface" onClick={onNavigate}>{ui('nav.interface')}</NavLink>
     <NavLink to="/plugins" onClick={onNavigate}>{ui('nav.plugins')}</NavLink>
-    <NavLink to="/remote" onClick={onNavigate}>{ui('nav.remote')}</NavLink>
     <NavLink to="/configs" onClick={onNavigate}>{ui('nav.configs')}</NavLink>
     <NavLink to="/settings" onClick={onNavigate}>{ui('nav.settings')}</NavLink>
-    <a href="https://github.com/wess09/AzurPilot" target="_blank" rel="noreferrer" onClick={onNavigate}>{ui('nav.openSource')}</a>
+    <a href="https://github.com/LALALALAFFF/AzurPilot" target="_blank" rel="noreferrer" onClick={onNavigate}>{ui('nav.openSource')}</a>
     <PluginLinks instance={instance} onNavigate={onNavigate}/>
     {instance && <PluginLinks onNavigate={onNavigate}/>}
   </nav>

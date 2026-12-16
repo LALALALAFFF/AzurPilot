@@ -3,7 +3,6 @@ import json
 import os
 import subprocess
 import threading
-import time
 from pathlib import Path
 from threading import Thread
 
@@ -34,11 +33,6 @@ class UpdateService:
         self.lock = threading.Lock()
         self.operation = None
         self.error = ''
-        # Android 远端探测缓存：(key, 时间戳, (upstream, available))，避免宿主 5 秒轮询每次都打 Mirror 酱。
-        self._probe_cache = None
-        self._probe_lock = threading.Lock()
-
-    PROBE_TTL = 45.0
 
     @property
     def updater(self):
@@ -118,21 +112,6 @@ class UpdateService:
             return False
         return result.returncode == 0
 
-    def stale_upstream_head(self, local: str) -> bool:
-        """判定本地提交是否停留在历史重写前的旧版上游分支上。
-
-        这种本地分支的 ahead 只是上游重写历史造成的假象，不是用户自己的提交，
-        因此可以照常更新。
-
-        Args:
-            local: 本地提交哈希。
-
-        Returns:
-            bool: 属于重写前的陈旧上游历史返回 True，否则返回 False。
-        """
-        from module.runtime.upstream_history import REWRITE_BASES
-        return any(self.is_ancestor(local, base) for base in REWRITE_BASES)
-
     def heads(self) -> tuple[str, str]:
         """获取本地分支与追踪的远程上游分支的最新提交哈希。
 
@@ -140,7 +119,8 @@ class UpdateService:
             tuple[str, str]: (本地提交哈希, 远程提交哈希)。
         """
         local = self.git('rev-parse', '--verify', 'HEAD', optional=True)
-        upstream = self.git('rev-parse', '--verify', f'refs/remotes/origin/{self.updater.Branch}', optional=True)
+        import maintain
+        upstream = self.git('rev-parse', '--verify', maintain.CANDIDATE, optional=True)
         return local, upstream
 
     def status(self, *, local_only=False) -> dict:
@@ -150,111 +130,26 @@ class UpdateService:
             dict: 包含当前分支、本地/上游提交哈希、超前/落后提交数、是否可更新以及
                 是否正忙等状态字典。
         """
-        if self.android:
-            # 安卓以 BUILD_MANIFEST 记录的提交为已安装版本：Mirror 酱渠道直接问 Mirror 酱
-            # 是否有新包，其余渠道用 ls-remote 直取上游头（浅历史下不依赖本地追踪分支）。
-            manifest = self.android_manifest()
-            local = manifest.get('azurpilot_commit')
-            from module.runtime.setting import State
-            state = self.updater.state
-            is_mirrorchyan = bool(getattr(self.updater, 'MirrorChyan', False))
-            busy = self.operation is not None or state not in (0, 1, 'failed', 'finish') \
-                or getattr(self.updater, '_force_update_checking', False)
-            base = {'supportsLocalStatus': True, 'localHead': local, 'branch': self.updater.Branch, 'ahead': 0, 'behind': 0,
-                    'error': self.error, 'shaMismatch': False,
-                    'mirrorChyanEnabled': is_mirrorchyan,
-                    'mirrorChyanConfigured': bool(getattr(self.updater, 'MirrorChyanCdk', None)),
-                    'managedByAndroid': False}
-            if busy:
-                # 更新进行中：跳过远端探测，避免每 3 秒重复打 Mirror 酱 / 镜像接口。
-                # Skip remote probes while busy so polling does not hammer the APIs.
-                return {**base, 'state': 'busy', 'upstreamHead': None, 'available': False,
-                        'busy': True, 'canApply': False, 'canCancel': state in ('start', 'wait')}
-            if local_only:
-                # After restart the probe cache is empty. Never wait for WAN access here.
-                return {**base, 'state': 'idle', 'upstreamHead': None, 'available': None,
-                        'busy': False, 'canApply': False, 'canCancel': False}
-            cache_key = (local, is_mirrorchyan, getattr(self.updater, 'Repository', None), self.updater.Branch)
-            cached = self._probe_cache
-            if cached and cached[0] == cache_key and time.monotonic() - cached[1] < self.PROBE_TTL:
-                upstream, available = cached[2]
-                return {**base, 'state': 'idle', 'upstreamHead': upstream,
-                        'available': available, 'busy': False,
-                        'canApply': bool(available and State.restart_event is not None
-                                         and State.dependency_sync_event is not None),
-                        'canCancel': False}
-            # Do not queue API workers behind another connection's slow DNS / Git request.
-            if not self._probe_lock.acquire(blocking=False):
-                raise ApiError('UPDATE_BUSY', '正在查询远端版本，请稍后再试')
-            try:
-                upstream = None
-                available = False
-                if is_mirrorchyan:
-                    # 优先问 Mirror 酱 Git Pack；接口不可用（或未配置 CDK）时退化为直接比对
-                    # 远端头（部署配置已把 Repository 解析为真实镜像地址，而非 git://哨兵）。
-                    verdict = 'failed'
-                    try:
-                        client = self.updater.mirrorchyan_client
-                        try:
-                            verdict = client.get_status()
-                        finally:
-                            client.close()
-                    except Exception:
-                        verdict = 'failed'
-                    if verdict in ('behind', 'uptodate'):
-                        available = verdict == 'behind'
-                    else:
-                        try:
-                            out = self.git('ls-remote', self.updater.Repository, self.updater.Branch, optional=True)
-                            upstream = out.split()[0] if out else None
-                        except ApiError:
-                            upstream = None
-                        available = bool(local and upstream and local != upstream)
-                else:
-                    try:
-                        out = self.git('ls-remote', self.updater.Repository, self.updater.Branch, optional=True)
-                        upstream = out.split()[0] if out else None
-                    except ApiError:
-                        upstream = None
-                    available = bool(local and upstream and local != upstream)
-                self._probe_cache = (cache_key, time.monotonic(), (upstream, available))
-                return {**base, 'state': 'idle', 'upstreamHead': upstream,
-                        'available': available, 'busy': False,
-                        'canApply': bool(available and State.restart_event is not None
-                                         and State.dependency_sync_event is not None),
-                        'canCancel': False}
-            finally:
-                self._probe_lock.release()
-
         local, upstream = self.heads()
         ahead = behind = 0
         if local and upstream:
             ahead, behind = map(int, self.git('rev-list', '--left-right', '--count', f'{local}...{upstream}').split())
-            # 上游重写历史后，停在旧版上游历史的分支会被算成 ahead，但那不是用户
-            # 自己的提交，按"只是落后"处理，让前端可以正常确认更新。
-            if ahead and self.stale_upstream_head(local):
-                ahead = 0
-        # 剩余的 ahead 是真分叉：本地与上游互不包含（例如镜像仓库重写过历史导致
-        # SHA 分离，或本地有自己的提交）。更新仍允许，但由前端弹窗向用户确认后果。
-        is_mirrorchyan = bool(getattr(self.updater, 'MirrorChyan', False))
-        # MirrorChyan Git Pack 跳版本会写入 shallow 截断历史，导致 local...upstream 互不可达而被算成 ahead+behind，
-        # 这属于正常浅历史现象，不应误报为本地分叉弹窗。
-        mismatch = False if is_mirrorchyan else bool(local and upstream and ahead and behind)
-        has_update = bool(behind > 0 or (is_mirrorchyan and local and upstream and local != upstream))
+        mismatch = bool(ahead and behind)
+        has_update = bool(behind and not ahead)
         from module.runtime.setting import State
         state = self.updater.state
-        busy = self.operation is not None or state not in (0, 1, 'failed', 'finish') or getattr(self.updater, '_force_update_checking', False)
+        busy = self.operation is not None or state not in (0, 1, 'failed', 'finish')
         visible_state = {0: 'idle', 1: 'available'}.get(state, state)
         if self.operation == 'fetch' or self.operation == 'apply' and state in (0, 1, 'finish'):
             visible_state = self.operation
-        available = has_update or state == 1
+        available = has_update
         return {'state': visible_state,
                 'localHead': local or None, 'upstreamHead': upstream or None,
                 'branch': self.updater.Branch, 'ahead': ahead, 'behind': behind,
                 'available': available, 'busy': busy, 'error': self.error,
                 'shaMismatch': mismatch,
-                'mirrorChyanEnabled': is_mirrorchyan,
-                'mirrorChyanConfigured': bool(getattr(self.updater, 'MirrorChyanCdk', None)),
+                'mirrorChyanEnabled': False,
+                'mirrorChyanConfigured': False,
                 'canApply': bool(available and not busy
                                  and State.restart_event is not None and State.dependency_sync_event is not None),
                 'canCancel': state in ('start', 'wait'), 'managedByAndroid': False}
@@ -276,9 +171,6 @@ class UpdateService:
             return {'entries': [], 'total': 0, 'hasMore': False,
                     'localHead': local, 'upstreamHead': local}
         local, upstream = self.heads()
-        if getattr(self.updater, 'MirrorChyan', False):
-            return {'entries': [], 'total': 0, 'hasMore': False,
-                    'localHead': local or None, 'upstreamHead': upstream or None}
         refs = list(dict.fromkeys(ref for ref in (local, upstream) if ref))
         entries = []
         if refs:
@@ -315,6 +207,12 @@ class UpdateService:
                 raise ApiError('UPDATE_BUSY', '更新器正在处理其他操作')
             if operation == 'apply' and not status['canApply']:
                 raise ApiError('UPDATE_UNAVAILABLE', '当前版本或服务状态不支持更新')
+            if operation == 'apply':
+                import maintain
+                try:
+                    maintain.require_clean_checkout()
+                except RuntimeError as error:
+                    raise ApiError('UPDATE_UNAVAILABLE', str(error)) from error
             self.operation, self.error = operation, ''
             try:
                 Thread(target=self._run, args=(operation,), daemon=True).start()
@@ -340,24 +238,17 @@ class UpdateService:
                         raise ApiError('UPDATE_BUSY', '更新器正在处理其他操作')
                     self.updater.state = 'checking'
                     owns_check = True
-                    self.updater.fetch_update('origin', self.updater.Branch, max_retry=3, delay=1)
+                    self.updater.fetch_update()
                     local, upstream = self.heads()
-                    if getattr(self.updater, 'MirrorChyan', False) and local and upstream:
-                        self.updater.state = local != upstream
-                    else:
-                        behind = int(self.git('rev-list', '--count', f'{local}..{upstream}')) if local and upstream else 0
-                        self.updater.state = bool(behind)
+                    self.updater.state = bool(local and upstream and local != upstream
+                                              and self.is_ancestor(local, upstream))
             else:
                 if self.updater.state == 'finish':
                     self.updater.state = 0
                 if not self.updater.run_update():
                     raise ApiError('UPDATE_FAILED', '更新失败，请检查服务日志')
         except Exception:
-            mc_err = getattr(self.updater, '_mirrorchyan_error', '')
-            if mc_err:
-                self.error = mc_err
-            else:
-                self.error = '获取更新失败，请检查网络或服务日志' if operation == 'fetch' else '更新失败，请检查服务日志'
+            self.error = '获取失败，请检查 GitHub 连接' if operation == 'fetch' else '更新失败，请检查工作区和服务日志'
             if owns_check:
                 self.updater.state = 'failed'
         finally:

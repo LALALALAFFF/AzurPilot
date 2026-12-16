@@ -2,12 +2,12 @@ Deploy:
   Git:
     # URL of AzurPilot repository
     # [CN user] Use 'cn' to get update from git-over-cdn service or auto-balanced domestic mirrors (CNB / GitCode)
-    # [Other] Use 'global' to get update from https://github.com/wess09/AzurPilot
-    Repository: 'global'
+    # [Other] Use 'global' to get update from https://github.com/LALALALAFFF/AzurPilot
+    Repository: https://github.com/LALALALAFFF/AzurPilot.git
     # Branch of AzurPilot
     # [Developer] Use 'dev', 'app', etc, to try new features
     # [Other] Use 'master', the stable branch
-    Branch: 'master'
+    Branch: master
     # Filepath of git executable `git.exe`
     # [Other] Use you own git
     GitExecutable: './.venv/Scripts/git/cmd/git.exe'
@@ -80,13 +80,13 @@ Deploy:
     # Check update every X minute
     # [Disable] 0
     # [Default] 5
-    CheckUpdateInterval: 5
+    CheckUpdateInterval: 0
     # Scheduled restart time
     # If there are updates, AzurPilot will automatically restart and update at this time every day
     # and run all alas instances that running before restarted
     # [Disable] null
     # [Default] 03:50
-    AutoRestartTime: 03:50
+    AutoRestartTime: null
 
   Misc:
     # Enable discord rich presence
@@ -136,7 +136,7 @@ Deploy:
     # [0.0.0.0 或 :: 均支持 IPv4/IPv6 双栈]
     # [Both 0.0.0.0 and :: support IPv4/IPv6 dual stack]
     # [In most cases] Default to '0.0.0.0'
-    WebuiHost: 0.0.0.0
+    WebuiHost: 127.0.0.1
     # --port. Port to listen
     # You will be able to access webui via `http://{host}:{port}`
     # [In most cases] Default to 25548

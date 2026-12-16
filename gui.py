@@ -7,6 +7,7 @@ TUI 模式复用同一套存储初始化，直接在当前终端运行 Textual �
 
 # 启动器行为参数集中在 module/base/runtime_params.py(WebUI 启动器域);
 # 该模块零 import,对启动器最早期阶段无额外依赖。
+import local_policy  # noqa: F401 - install before runtime imports
 from module.base.runtime_params import (
     DEPENDENCY_SYNC_START_RETRY_LIMIT,
     WEBUI_READY_TIMEOUT,
@@ -419,7 +420,7 @@ def func(
     args, _ = parser.parse_known_args()
 
     # 配置服务器设置
-    host = args.host or State.deploy_config.WebuiHost or "0.0.0.0"
+    host = '127.0.0.1'
     port = args.port or int(State.deploy_config.WebuiPort) or 25548
     ssl_key = args.ssl_key or State.deploy_config.WebuiSSLKey
     ssl_cert = args.ssl_cert or State.deploy_config.WebuiSSLCert
@@ -982,7 +983,7 @@ def _start_frontend_dev():
     parser.add_argument('--ssl-key')
     parser.add_argument('--ssl-cert')
     args, _ = parser.parse_known_args()
-    host = args.host or State.deploy_config.WebuiHost or '0.0.0.0'
+    host = '127.0.0.1'
     host = '127.0.0.1' if host == '0.0.0.0' else '::1' if host in ('::', '[::]') else host
     host = f'[{host.strip("[]")}]' if ':' in host else host
     port = args.port or int(State.deploy_config.WebuiPort) or 25548

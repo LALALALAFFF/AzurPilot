@@ -224,7 +224,7 @@
   },
   "Restart": {
     "Scheduler": {
-      "Enable": true,
+      "Enable": false,
       "PushNotification": false,
       "NextRun": "2020-01-01 00:00:00",
       "Command": "Restart",

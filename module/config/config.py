@@ -768,6 +768,10 @@ class AzurLaneConfig(ConfigUpdater, ManualConfig, GeneratedConfig, ConfigWatcher
         Returns:
             bool: 是否成功调用。
         """
+        # Recovery requests must respect the user's Restart switch in every scheduler mode.
+        if task == 'Restart' and not self.is_task_enabled(task):
+            logger.info('[配置] 已关闭重启任务，跳过本次调用')
+            return False
         runtime = self.__dict__.get('_scheduler_runtime')
         if runtime is not None and runtime.mode == 'takeover':
             return runtime.request(task)
@@ -778,10 +782,10 @@ class AzurLaneConfig(ConfigUpdater, ManualConfig, GeneratedConfig, ConfigWatcher
 
         if force_call or self.is_task_enabled(task):
             logger.info(f"[配置] 任务调用: {task}")
-            self.cross_set_many({
-                f"{task}.Scheduler.NextRun": current_time().replace(microsecond=0),
-                f"{task}.Scheduler.Enable": True,
-            })
+            changes = {f"{task}.Scheduler.NextRun": current_time().replace(microsecond=0)}
+            if task != 'Restart':
+                changes[f"{task}.Scheduler.Enable"] = True
+            self.cross_set_many(changes)
             return True
         else:
             logger.info(f"[配置] 任务调用: {task} (因用户禁用而跳过)")

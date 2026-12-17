@@ -189,7 +189,7 @@ class OilControlTests(unittest.TestCase):
         self.assertFalse(self.oil.active)
 
     def test_user_stop_and_restart_preempt_cleanup(self):
-        self.enable('Commission', 'Main')
+        self.enable('Commission', 'Main', 'Restart')
         self.readings(25000)
         self.assertEqual('Main', self.script.get_next_task())
         self.script.stop_event.set()

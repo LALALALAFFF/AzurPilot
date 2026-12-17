@@ -361,10 +361,22 @@ class ConfigApiTests(unittest.TestCase):
         self.assertEqual(before, self.configs.path('testpilot').read_bytes())
 
     def test_hidden_and_fixed_fields_are_read_only(self):
-        for path in ['Main.Scheduler.Command', 'Restart.Scheduler.Enable']:
+        for path in ['Main.Scheduler.Command', 'Restart.Scheduler.Command']:
             with self.subTest(path=path), self.assertRaises(ApiError) as context:
                 self.configs.validate(path, True)
             self.assertEqual('READ_ONLY', context.exception.code)
+
+    def test_restart_switch_round_trip(self):
+        from module.config.config_updater import ConfigUpdater
+        field = self.configs.args['Restart']['Scheduler']['Enable']
+        self.assertEqual(field['type'], 'checkbox')
+        self.assertEqual(field['option'], [True, False])
+        for enabled in (True, False):
+            self.configs.patch('testpilot', None, [
+                ConfigChange(path='Restart.Scheduler.Enable', value=enabled)])
+            data = ConfigService(self.configs.root).get('testpilot')['values']
+            self.assertIs(data['Restart']['Scheduler']['Enable'], enabled)
+            self.assertIs(ConfigUpdater().config_update(data)['Restart']['Scheduler']['Enable'], enabled)
 
     def test_display_fields_are_editable_within_options(self):
         for path in ['GemsFarming.Fleet.FleetOrder', 'ThreeOilLowCost.Fleet.FleetOrder']:
@@ -392,8 +404,12 @@ class ConfigApiTests(unittest.TestCase):
 
     def test_invalid_yaml_and_dates_do_not_replace_saved_config(self):
         original = self.configs.get('testpilot')
-        invalid = [('Alas.Error.OnePushConfig', 'provider: ['),
-                   ('Alas.Error.OnePushConfig', '- invalid'),
+        # Push settings are disabled in local mode. Exercise YAML validation on an editable field.
+        with self.assertRaises(ApiError) as disabled:
+            self.configs.validate('Alas.Error.OnePushConfig', 'provider: null')
+        self.assertEqual('READ_ONLY', disabled.exception.code)
+        invalid = [('Main.Submarine.AdvancedConfig', 'ammo: ['),
+                   ('Main.Submarine.AdvancedConfig', '- invalid'),
                    ('Main.Scheduler.NextRun', '2026-02-30 12:00:00'),
                    ('Main.Scheduler.NextRun', '2026-1-1 12:00:00'),
                    ('Main.Scheduler.NextRun', '')]
@@ -402,7 +418,7 @@ class ConfigApiTests(unittest.TestCase):
                 self.configs.patch('testpilot', None, [ConfigChange(path=path, value=value)])
             self.assertEqual('INVALID_PARAMS', context.exception.code)
             self.assertEqual(original, self.configs.get('testpilot'))
-        self.configs.patch('testpilot', None, [ConfigChange(path='Alas.Error.OnePushConfig', value='provider: null')])
+        self.configs.patch('testpilot', None, [ConfigChange(path='Main.Submarine.AdvancedConfig', value='ammo: 7')])
 
 
     def test_retired_shop_options_are_visible_as_paused_and_saved_on_confirmation(self):

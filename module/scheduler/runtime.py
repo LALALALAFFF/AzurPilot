@@ -127,7 +127,9 @@ class SchedulerRuntime:
                     return self.oil_control.select()
                 if self.recovery_requested:
                     self.recovery_requested = False
-                    return 'Restart'
+                    self.script.config.load()
+                    if self.script.config.is_task_enabled('Restart'):
+                        return 'Restart'
                 if self.fault:
                     self.emit()
                     self.wait(now() + timedelta(seconds=5))

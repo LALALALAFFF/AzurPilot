@@ -55,6 +55,20 @@ class ConfigBatchTests(unittest.TestCase):
         """保留独立的磁盘快照，避免误把内存修改当成持久化结果。"""
         self.disk = copy.deepcopy(data)
 
+    def test_disabled_restart_cannot_be_forced(self):
+        self.config.data['Restart'] = {'Scheduler': {'Enable': False, 'NextRun': self.now}}
+        for mode in ('native', 'enhance', 'takeover'):
+            runtime = Mock(mode=mode)
+            self.config._scheduler_runtime = runtime
+            self.assertFalse(self.config.task_call('Restart', force_call=True))
+            runtime.request.assert_not_called()
+        self.config.write_file.assert_not_called()
+        self.config.data['Restart']['Scheduler']['Enable'] = True
+        self.config._scheduler_runtime = None
+        with patch.object(self.config, 'cross_set_many') as save:
+            self.assertTrue(self.config.task_call('Restart'))
+            save.assert_called_once_with({'Restart.Scheduler.NextRun': self.now})
+
     def test_nested_changes_and_task_delay_commit_only_once(self):
         config = self.config
         with config.multi_set():

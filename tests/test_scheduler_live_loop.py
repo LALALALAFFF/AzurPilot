@@ -99,6 +99,7 @@ class LiveLoopTests(unittest.TestCase):
     def test_restart_limit_is_loaded_and_deferral_survives_config_reload(self):
         config = self.script.config
         self.assertEqual(config.Error_TaskRestartLimit, 3)
+        config.Error_AdbOfflineRestart = True
         config.Error_TaskRestartLimit = 2
         self.script._try_restart_emulator = Mock(return_value=True)
         self.assertTrue(self.script._restart_emulator_for_task('Main'))
@@ -167,6 +168,7 @@ class LiveLoopTests(unittest.TestCase):
         self.assertEqual('yielded', self.runtime.engine.records['results']['Main']['status'])
 
     def test_config_cache_reload_keeps_recovery_channel_before_selection(self):
+        self.script.config.cross_set('Restart.Scheduler.Enable', True)
         self.apply(self.program())
         self.runtime.load_program()
         del self.script.__dict__['config']
@@ -177,7 +179,17 @@ class LiveLoopTests(unittest.TestCase):
         self.assertEqual(enabled, self.script.config.data['Restart']['Scheduler']['Enable'])
         self.assertEqual(before, self.path.read_bytes())
 
+    def test_disabling_restart_drops_pending_recovery(self):
+        self.script.config.cross_set('Restart.Scheduler.Enable', True)
+        self.apply(self.program())
+        self.runtime.load_program()
+        self.runtime.request('Restart')
+        self.script.config.cross_set('Restart.Scheduler.Enable', False)
+        self.assertEqual('Main', self.script.get_next_task())
+        self.assertFalse(self.runtime.recovery_requested)
+
     def test_first_explicit_recovery_runs_before_business_task(self):
+        self.script.config.cross_set('Restart.Scheduler.Enable', True)
         self.apply(self.program())
         self.runtime.load_program()
         self.runtime.request('Restart')
@@ -198,6 +210,7 @@ class LiveLoopTests(unittest.TestCase):
         self.assertEqual('Main', self.script.get_next_task())
 
     def test_default_program_does_not_idle_behind_pending_restart(self):
+        self.script.config.cross_set('Restart.Scheduler.Enable', True)
         config = self.script.config
         config.data['General']['YukikazeTaskManager']['TaskPriorityAdjustment'] = 'Restart > Main > Commission'
         config.data['Main']['Scheduler']['Enable'] = True
@@ -214,6 +227,7 @@ class LiveLoopTests(unittest.TestCase):
         self.assertEqual(42, stable_read(ui, lambda: next(visible), lambda: next(reads)))
 
     def test_recoverable_game_error_runs_recovery_then_result_branch(self):
+        self.script.config.cross_set('Restart.Scheduler.Enable', True)
         self.apply(self.program(overrides={'Campaign_Name': '1-1'}))
         def main():
             self.calls.append('Main')
@@ -227,6 +241,8 @@ class LiveLoopTests(unittest.TestCase):
         self.assertEqual({}, self.runtime.overlay)
 
     def test_business_task_limit_does_not_block_requested_restart(self):
+        self.script.config.cross_set('Restart.Scheduler.Enable', True)
+        self.script.config.Error_AdbOfflineRestart = True
         self.script.config.Error_TaskRestartLimit = 1
         self.script.config.Error_GameStuckRestart = True
         self.script.config.Error_GameStuckThreshold = 1
@@ -325,7 +341,7 @@ class LiveLoopTests(unittest.TestCase):
         config = self.script.config
         config.data['Main']['Scheduler']['Enable'] = True
         config.write_file('testpilot', config.data)
-        # 原调度的最高优先级 Restart 由既有初始化规则启用。
+        # 明确关闭重启任务，验证原生调度选择业务任务。
         config.data['Restart']['Scheduler']['Enable'] = False
         self.assertEqual('Main', self.script.get_next_task())
         self.assertEqual('native', self.runtime.mode)
@@ -352,8 +368,8 @@ class SchedulerSocketTests(unittest.TestCase):
                                    edges=[edge('entry', 'run')])
         with patch('module.runtime.process_manager.ProcessManager.start') as start, \
                 patch('module.device.device.Device.__init__', side_effect=AssertionError('验收禁止连接设备')), \
-                TestClient(app) as client:
-            with client.websocket_connect('/api/v1/ws') as socket:
+                TestClient(app, client=('127.0.0.1', 55555)) as client:
+            with client.websocket_connect('ws://127.0.0.1/api/v1/ws') as socket:
                 self.assertEqual('session', socket.receive_json()['topic'])
                 request(socket, 'auth.login', {'password': 'isolated-test'})
                 self.assertTrue(request(socket, 'scheduler.program.catalog', {'instance': 'testpilot'})['cards'])

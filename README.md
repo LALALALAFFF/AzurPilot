@@ -194,7 +194,7 @@
       </div>
       <br>
       <b>跨平台桌面启动器</b>
-      <p>基于 Tauri 2 + Rust 构建的 Windows / macOS / Linux 原生桌面启动器，内置 uv 与 Python 3.14.x 一键部署与更新管理（亦维护过 <a href="https://github.com/wess09/alas-launcher">alas-launcher</a>）。</p>
+      <p>基于 Tauri 2 + Rust 构建的 Windows / macOS / Linux 原生桌面启动器，内置 uv 与 Python 3.14.x 一键部署与更新管理（亦维护过 <a href="https://github.com/LALALALAFFF/AzurPilotLauncher">alas-launcher</a>）。</p>
       <hr>
       <div>
         <img src="https://img.shields.io/badge/Framework-Tauri%202-24C8DB?style=flat-square" alt="Tauri 2">

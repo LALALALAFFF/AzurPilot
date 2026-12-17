@@ -188,7 +188,7 @@
     </td>
     <td width="33%" valign="top">
       <div align="center">
-        <a href="https://github.com/wess09/AzurPilotLauncher">
+        <a href="https://github.com/LALALALAFFF/AzurPilotLauncher">
           <img src="https://img.shields.io/badge/Repository-AzurPilotLauncher-181717?style=for-the-badge&logo=github&logoColor=white" alt="AzurPilotLauncher">
         </a>
       </div>

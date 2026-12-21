@@ -36,6 +36,7 @@ class CampaignEmotionRestartTests(unittest.TestCase):
                 runner.stage = '2-4'
                 runner.handle_stage_name = Mock(return_value=('2-4', 'campaign_main'))
                 runner.load_campaign = Mock()
+                runner._call_fleet_rotation = Mock()
                 runner.ui_page_appear = Mock(return_value=False)
                 runner.disable_raid_on_event = Mock()
                 runner.handle_commission_notice = Mock()
@@ -68,7 +69,11 @@ class CampaignEmotionRestartTests(unittest.TestCase):
                     emotion.update()
                 expected = 150 if mode == 'ignore' else 150 - runs * per_battle
                 fleet = emotion.public_fleet if public else emotion.fleet_1
-                self.assertEqual((expected, expected), (fleet.lower, fleet.upper))
+                if mode == 'ignore':
+                    # 完全忽略模式不初始化心情账本，读取上下界会要求人工校准。
+                    self.assertIsNone(fleet.state)
+                else:
+                    self.assertEqual((expected, expected), (fleet.lower, fleet.upper))
                 self.assertEqual(expected, fleet.value)
                 self.assertEqual(runs, campaign.run.call_count)
                 self.assertEqual(runs, runner.run_count)

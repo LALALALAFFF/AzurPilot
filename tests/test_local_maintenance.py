@@ -28,6 +28,16 @@ class LocalMaintenance(unittest.TestCase):
                 shutil.copy(src / name, self.root)
         self.first = self.commit('one')
 
+    def test_local_config_copies(self):
+        folder = self.root / 'config/import'
+        folder.mkdir(parents=True)
+        (folder / '配置.json').write_text('{}')
+        (folder.parent / '配置.json.bak-adb').touch()
+        self.m.require_clean_checkout()
+        (folder / 'unknown.py').touch()
+        with self.assertRaises(RuntimeError):
+            self.m.require_clean_checkout()
+
     def commit(self, text):
         (self.root / 'version').write_text(text)
         self.git('add', '.')

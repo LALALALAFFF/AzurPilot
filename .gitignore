@@ -253,3 +253,6 @@ cursor-helper/**/review/reports/files/
 
 # OCR runtime model cache
 /ch_ppocr_mobile_v2.0_cls_mobile.onnx
+
+/config/import/*.json
+/config/*.json.bak-adb

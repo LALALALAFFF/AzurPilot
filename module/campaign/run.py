@@ -360,7 +360,8 @@ class CampaignRun(CampaignEvent, ShopStatus):
         return self.run_count > 0 and self.campaign.map_is_auto_search
 
     def _sorties_until_break(self):
-        if self.config.task.command not in ('Event', 'Event2', 'Event3'):
+        from module.campaign.event_break import SLOTS
+        if getattr(getattr(self.config, 'task', None), 'command', None) not in SLOTS:
             return 0
         count = self.config.EventSortiePause_Count
         if count <= 0:

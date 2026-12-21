@@ -52,6 +52,88 @@ class ConfigApiTests(unittest.TestCase):
         self.assertIn('shared', names)
         self.assertNotIn('link', names)
 
+    def test_replacing_config_backs_up_exact_file_and_preserves_local_identity(self):
+        from module.runtime.game_data import INSTANCE_FIELD
+
+        path = self.configs.path('testpilot')
+        original = self.configs.read_json(path)
+        original[INSTANCE_FIELD] = {'id': 'local'}
+        path.write_text(json.dumps(original), encoding='utf-8')
+        raw = path.read_bytes()
+        revision = self.configs.get('testpilot')['revision']
+        incoming = {
+            'Alas': {'Emulator': {'Serial': '127.0.0.1:16501'}},
+            'Daily': {'Scheduler': {'Enable': True, 'NextRun': '2027-01-01 10:00:00'}},
+            INSTANCE_FIELD: {'id': 'foreign'},
+            '_schedulerProgram': {'mode': 'takeover'},
+        }
+        result = self.configs.replace('testpilot', revision, json.dumps(incoming))
+        replaced = self.configs.read_json(path)
+        self.assertEqual(replaced['Alas'], incoming['Alas'])
+        self.assertEqual(replaced['Daily'], incoming['Daily'])
+        self.assertEqual(replaced[INSTANCE_FIELD], original[INSTANCE_FIELD])
+        self.assertNotIn('_schedulerProgram', replaced)
+        self.assertEqual((self.configs.directory / result['backup']).read_bytes(), raw)
+        self.assertEqual(self.configs.names(), ['testpilot'])
+
+    def test_replace_rejects_stale_or_invalid_config_before_creating_backup(self):
+        path = self.configs.path('testpilot')
+        raw = path.read_bytes()
+        revision = self.configs.get('testpilot')['revision']
+        valid = '{"Alas":{"Emulator":{"Serial":"new"}}}'
+        for expected, supplied_revision, content in [
+            ('INVALID_PARAMS', revision, 'not JSON'),
+            ('INVALID_PARAMS', revision, '{"Alas":{}}'),
+            ('INVALID_PARAMS', revision, '{"Alas":{"Emulator":{"invalid":NaN}}}'),
+            ('CONFLICT', 'stale', valid),
+        ]:
+            with self.subTest(expected=expected, content=content), self.assertRaises(ApiError) as error:
+                self.configs.replace('testpilot', supplied_revision, content)
+            self.assertEqual(error.exception.code, expected)
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertFalse((self.configs.directory / 'backup').exists())
+
+    def test_same_name_import_still_does_not_replace_instance(self):
+        path = self.configs.path('testpilot')
+        raw = path.read_bytes()
+        content = '{"Alas":{"Emulator":{"Serial":"new"}}}'
+        self.configs.save_import('testpilot', content)
+        with self.assertRaises(ApiError) as error:
+            self.configs.create('testpilot', import_file='testpilot')
+        self.assertEqual(error.exception.code, 'ALREADY_EXISTS')
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual(self.configs.read_import('testpilot'), json.loads(content))
+
+    def test_replacement_write_is_not_attempted_if_backup_cannot_be_written(self):
+        path = self.configs.path('testpilot')
+        raw = path.read_bytes()
+        revision = self.configs.get('testpilot')['revision']
+        (self.configs.directory / 'backup').write_text('not a directory', encoding='utf-8')
+        with patch('module.api.config_service.atomic_write') as write, self.assertRaises(OSError):
+            self.configs.replace('testpilot', revision, '{"Alas":{"Emulator":{}}}')
+        write.assert_not_called()
+        self.assertEqual(path.read_bytes(), raw)
+
+    def test_replacement_preserves_newer_saved_config_on_revision_conflict(self):
+        path = self.configs.path('testpilot')
+        revision = self.configs.get('testpilot')['revision']
+        newer = b'{"Alas":{"Emulator":{"Serial":"newer"}}}'
+        path.write_bytes(newer)
+        with self.assertRaises(ApiError) as error:
+            self.configs.replace('testpilot', revision, '{"Alas":{"Emulator":{"Serial":"import"}}}')
+        self.assertEqual(error.exception.code, 'CONFLICT')
+        self.assertEqual(path.read_bytes(), newer)
+
+    def test_replace_router_rejects_running_instance(self):
+        app = create_app(root=self.configs.root, password='', manage_runtime=False)
+        router = app.state.gateway.router
+        with patch.object(router.runtime, 'manager', return_value=SimpleNamespace(alive=True)):
+            with self.assertRaises(ApiError) as error:
+                router.dispatch('config.replace', {
+                    'instance': 'testpilot', 'revision': 'ignored', 'content': '{}',
+                })
+        self.assertEqual(error.exception.code, 'INSTANCE_RUNNING')
+
     def test_dorm_food_reserve_defaults_for_old_configs(self):
         from module.config.config_updater import ConfigUpdater
 
@@ -455,7 +537,7 @@ class SocketApiTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.app = create_app(root=fixture(self.temp.name), password='test-secret', manage_runtime=False, mount_mcp=False)
-        self.client = TestClient(self.app)
+        self.client = TestClient(self.app, base_url="http://127.0.0.1", client=("127.0.0.1", 55555), headers={"host": "127.0.0.1"})
         self.counter = 0
 
     def call(self, ws, method, params=None):
@@ -471,13 +553,10 @@ class SocketApiTests(unittest.TestCase):
         self.assertEqual('session', ws.receive_json()['topic'])
         self.assertTrue(self.call(ws, 'auth.login', {'password': 'test-secret'})['ok'])
 
-    def test_authentication_guards_all_business_methods(self):
-        with self.client.websocket_connect('/api/v1/ws') as ws:
-            self.assertTrue(ws.receive_json()['data']['authRequired'])
-            response = self.call(ws, 'instances.list')
-            self.assertEqual('UNAUTHORIZED', response['error']['code'])
-            self.assertTrue(self.call(ws, 'auth.login', {'password': 'test-secret'})['ok'])
-            self.assertEqual('testpilot', self.call(ws, 'instances.list')['result'][0]['name'])
+    def test_nonlocal_host_is_rejected_before_dispatch(self):
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect('/api/v1/ws', headers={'host': 'outside.invalid'}):
+                self.fail('nonlocal host accepted')
 
     def test_data_channel_fragments_large_reports_without_blocking_operations(self):
         entered, release = threading.Event(), threading.Event()
@@ -496,8 +575,6 @@ class SocketApiTests(unittest.TestCase):
                   self.client.websocket_connect('/api/v1/ws?channel=data') as data):
                 self.login(control)
                 self.assertEqual('data', data.receive_json()['data']['channel'])
-                self.assertEqual('UNAUTHORIZED', self.call(data, 'statistics.report', {'instance': 'testpilot'})['error']['code'])
-                self.assertTrue(self.call(data, 'auth.login', {'password': 'test-secret'})['ok'])
                 self.assertEqual('WRONG_CHANNEL', self.call(data, 'scheduler.stop', {'instance': 'testpilot'})['error']['code'])
                 self.assertEqual('WRONG_CHANNEL', self.call(control, 'statistics.report', {'instance': 'testpilot'})['error']['code'])
                 self.assertEqual('WRONG_CHANNEL', self.call(control, 'events.subscribe', {
@@ -521,6 +598,29 @@ class SocketApiTests(unittest.TestCase):
                     self.assertEqual(0, part[0])
                 self.assertGreater(len(parts), 1)
                 self.assertEqual(report, json.loads(b''.join(parts))['result'])
+
+    def test_idle_data_channel_releases_last_report(self):
+        import weakref
+
+        class Report(dict):
+            pass
+
+        released = threading.Event()
+
+        def statistics(_):
+            report = Report(rows=['x' * FRAME_BYTES])
+            weakref.finalize(report, released.set)
+            return report
+
+        methods = self.app.state.gateway.router.methods
+        with patch.dict(methods, {'statistics.report': replace(methods['statistics.report'], handler=statistics)}):
+            with self.client.websocket_connect('/api/v1/ws?channel=data') as data:
+                self.login(data)
+                data.send_json({'v': 1, 'type': 'request', 'id': 'report', 'method': 'statistics.report',
+                                'params': {'instance': 'testpilot'}})
+                while not data.receive_bytes()[0]:
+                    pass
+                self.assertTrue(released.wait(2), '空闲数据通道不应保留上一个响应对象')
 
     def test_data_channel_reassembles_upload_and_preserves_request_limit(self):
         import base64
@@ -682,12 +782,9 @@ class SocketApiTests(unittest.TestCase):
                 release.set()
             self.assertEqual('slow', ws.receive_json()['id'])
 
-    def test_update_methods_require_auth_and_validate_pagination(self):
+    def test_local_update_methods_validate_pagination(self):
         with self.client.websocket_connect('/api/v1/ws') as ws:
             ws.receive_json()
-            for method in ('updater.status', 'updater.commits', 'updater.fetch', 'updater.apply', 'updater.cancel'):
-                self.assertEqual('UNAUTHORIZED', self.call(ws, method)['error']['code'])
-            self.assertTrue(self.call(ws, 'auth.login', {'password': 'test-secret'})['ok'])
             self.assertEqual('INVALID_PARAMS', self.call(ws, 'updater.commits', {'limit': 101})['error']['code'])
             with patch('module.api.update_service.update_service') as updates:
                 updates.commits.return_value = {'entries': [], 'total': 0, 'hasMore': False,
@@ -709,20 +806,12 @@ class SocketApiTests(unittest.TestCase):
             self.assertFalse(ws.receive_json()['data']['authRequired'])
             self.assertEqual('testpilot', self.call(ws, 'instances.list')['result'][0]['name'])
 
-    def test_remote_connection_still_requires_password(self):
-        """局域网与远程访问入口仍受密码保护。"""
-        client = TestClient(self.app, client=('203.0.113.7', 55555))
-        with client.websocket_connect('/api/v1/ws', headers={'host': 'app.hk1.azurlane.cloud'}) as ws:
-            self.assertTrue(ws.receive_json()['data']['authRequired'])
-            self.assertEqual('UNAUTHORIZED', self.call(ws, 'instances.list')['error']['code'])
-
-    def test_tunnel_forwarded_request_keeps_password(self):
-        """远程访问隧道同样来自回环地址，靠标记头避免被当成免密的本机直连。"""
-        client = TestClient(self.app, client=('127.0.0.1', 55555))
-        with client.websocket_connect('/api/v1/ws', headers={'host': '127.0.0.1:22267',
-                                                             'x-azurpilot-remote-access': '1'}) as ws:
-            self.assertTrue(ws.receive_json()['data']['authRequired'])
-            self.assertEqual('UNAUTHORIZED', self.call(ws, 'instances.list')['error']['code'])
+    def test_remote_and_tunnel_connections_are_rejected(self):
+        for ip, headers in [('203.0.113.7', {}), ('127.0.0.1', {'x-azurpilot-remote-access': '1'})]:
+            client = TestClient(self.app, client=(ip, 55555))
+            with self.assertRaises(WebSocketDisconnect):
+                with client.websocket_connect('/api/v1/ws', headers={'host': '127.0.0.1', **headers}):
+                    self.fail('nonlocal access accepted')
 
     def test_missing_parameter_returns_correlated_error_and_connection_survives(self):
         with self.client.websocket_connect('/api/v1/ws') as ws:
@@ -927,52 +1016,13 @@ class SocketApiTests(unittest.TestCase):
             self.login(ws)
             self.assertEqual('READ_ONLY', self.call(ws, 'instances.create', {'name': 'newpilot'})['error']['code'])
 
-    def test_settings_get_exposes_remote_access_status(self):
-        """远程访问地址原本只写进服务端日志，界面要能拿到它。"""
-        class Provider:
-            @staticmethod
-            def get_connection_state():
-                return 'direct_p2p'
-
-            @staticmethod
-            def get_entry_point():
-                return 'https://remurl.example/p2p/abc'
-
-            @staticmethod
-            def get_error():
-                return ''
-
-        with patch('module.runtime.remote_access._provider', Provider):
-            with self.client.websocket_connect('/api/v1/ws') as ws:
-                self.login(ws)
-                remote = self.call(ws, 'settings.get')['result']['remote']
-        self.assertEqual('direct_p2p', remote['state'])
-        self.assertEqual('https://remurl.example/p2p/abc', remote['address'])
-        self.assertEqual('', remote['error'])
-        self.assertIn('enabled', remote)
-
-    def test_remote_access_status_empty_address_is_blank(self):
-        """服务未运行时地址是空串，前端据此隐藏复制按钮。"""
-        class Provider:
-            @staticmethod
-            def get_connection_state():
-                return 'stopped'
-
-            @staticmethod
-            def get_entry_point():
-                return None
-
-            @staticmethod
-            def get_error():
-                return 'ssh_not_found'
-
-        with patch('module.runtime.remote_access._provider', Provider):
-            with self.client.websocket_connect('/api/v1/ws') as ws:
-                self.login(ws)
-                remote = self.call(ws, 'settings.get')['result']['remote']
-        self.assertEqual('stopped', remote['state'])
-        self.assertEqual('', remote['address'])
-        self.assertEqual('ssh_not_found', remote['error'])
+    def test_stock_and_remote_services_disabled(self):
+        with self.client.websocket_connect('/api/v1/ws') as ws:
+            self.login(ws)
+            remote = self.call(ws, 'settings.get')['result']['remote']
+            self.assertFalse(remote['enabled'])
+            self.assertFalse(remote['address'])
+            self.assertEqual('FEATURE_DISABLED', self.call(ws, 'stock.status', {'instance': 'testpilot'})['error']['code'])
 
     def test_health_and_missing_frontend(self):
         self.assertEqual({'status': 'ok', 'protocolVersion': 1}, self.client.get('/healthz').json())
@@ -1049,40 +1099,6 @@ class LogCursorTests(unittest.TestCase):
 
 class ProducerCadenceTests(unittest.IsolatedAsyncioTestCase):
     """日志按到达事件即时推送，重主题继续按各自节奏采样。"""
-
-    async def test_stock_events_wake_immediately_and_unsubscribe_when_leaving(self):
-        from module.api.protocol import SubscribeParams
-        subscribed, delivered, unsubscribed = asyncio.Event(), asyncio.Event(), asyncio.Event()
-        callbacks, updates = [], []
-        def subscribe(listener):
-            callbacks.append(listener)
-            subscribed.set()
-            return unsubscribed.set
-        service = SimpleNamespace(subscribe=subscribe)
-        session = Session(SimpleNamespace(router=SimpleNamespace(stock_exchange=service)), ws=None, local=True)
-        session.subscription = SubscribeParams(instance='testpilot', topics=['stock'])
-        async def event(topic, data):
-            self.assertEqual('stock', topic)
-            updates.append(data)
-            if data.get('revision') == 42:
-                delivered.set()
-        session.event = event
-        task = asyncio.create_task(session.stock_producer())
-        try:
-            session.stock_changed.set()
-            await asyncio.wait_for(subscribed.wait(), 1)
-            await asyncio.to_thread(callbacks[0], {'instance': 'another', 'revision': 41})
-            await asyncio.to_thread(callbacks[0], {'revision': 42, 'online': True})
-            await asyncio.wait_for(delivered.wait(), 1)
-            self.assertEqual({'revision': 42, 'online': True, 'instance': 'testpilot'}, updates[-1])
-            self.assertFalse(any(value.get('revision') == 41 for value in updates))
-            session.subscription = SubscribeParams(topics=[])
-            session.stock_changed.set()
-            await asyncio.wait_for(unsubscribed.wait(), 1)
-        finally:
-            task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
 
     async def test_heavy_topics_keep_independent_cadence(self):
         counts = {'overview': 0, 'instances': 0}

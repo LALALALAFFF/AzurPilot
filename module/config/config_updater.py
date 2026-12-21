@@ -29,6 +29,7 @@
 import re
 import typing as t
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 
 from cached_property import cached_property
@@ -208,6 +209,33 @@ class Event:
 
     def __hash__(self):
         return hash(str(self))
+
+
+@lru_cache(maxsize=1)
+def _campaign_options():
+    """Read the shipped campaign table without running the file-writing generator."""
+    table = Path(__file__).resolve().parents[2] / 'campaign' / 'Readme.md'
+    if not table.is_file():
+        return {}
+    rows = table.read_text(encoding='utf-8').splitlines()
+    generator = ConfigGenerator()
+    generator.args = {}
+    generator.event = [Event(row) for row in reversed(rows) if re.match(r'^\|\s*\d{8}\s*\|', row)]
+    if not generator.event:
+        return {}
+    generator.insert_event()
+    return generator.args
+
+
+def apply_campaign_options(args):
+    generated = _campaign_options()
+    for path in [UNIFIED_EVENT_PATH, *(f'{task}.Campaign.Event' for task in UNIFIED_EVENT_TASKS)]:
+        target = deep_get(args, path)
+        if isinstance(target, dict):
+            for key, values in deep_get(generated, path, default={}).items():
+                if key.startswith('option') and values:
+                    target[key] = list(map(str, values))
+    return args
 
 
 class ConfigGenerator:
@@ -614,6 +642,8 @@ class ConfigGenerator:
                    args.json -----+-----> args.json
         """
         for server in ARCHIVES_PREFIX.keys():
+            # 普通活动按开服日期倒序保留最近两期，同日自选复刻算一期。
+            recent_event_dates = set()
             for event in self.event:
                 name = event.__getattribute__(server)
 
@@ -640,9 +670,9 @@ class ConfigGenerator:
                             for task in COALITIONS:
                                 insert(task)
                     else:
-                        if not hasattr(self, f'_{server}_latest_event_date'):
-                            setattr(self, f'_{server}_latest_event_date', int(event.date))
-                        if int(event.date) == getattr(self, f'_{server}_latest_event_date'):
+                        if len(recent_event_dates) < 2:
+                            recent_event_dates.add(event.date)
+                        if event.date in recent_event_dates:
                             for task in EVENTS + MIXED_CAMPAIGNS:
                                 insert(task)
                             unified_opts = deep_get(
@@ -837,7 +867,7 @@ class ConfigUpdater:
     @cached_property
     def args(self):
         from module.campaign.event_break import register_breaks
-        return register_breaks(read_file(filepath_args()))
+        return register_breaks(apply_campaign_options(read_file(filepath_args())))
 
     def config_update(self, old, is_template=False):
         """

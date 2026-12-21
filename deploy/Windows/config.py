@@ -4,7 +4,13 @@ import subprocess
 import sys
 from typing import Optional, Union
 
-from maintain import URL as GITHUB_REPOSITORY
+try:
+    from maintain import URL as GITHUB_REPOSITORY
+except ModuleNotFoundError as exc:
+    if exc.name != 'maintain':
+        raise
+    # The standalone Windows distribution contains only deploy/.
+    GITHUB_REPOSITORY = 'https://github.com/LALALALAFFF/AzurPilot.git'
 from deploy.config_transaction import DeployConfigTransaction
 from deploy.Windows.logger import logger
 from deploy.Windows.utils import DEPLOY_CONFIG, DEPLOY_TEMPLATE, cached_property, poor_yaml_read

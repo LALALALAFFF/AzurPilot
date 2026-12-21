@@ -5,7 +5,7 @@
 1. **入口点导入**：`alas` / `gui` / `module.mcp.server_sse` / `module.ocr.al_ocr`
    在独立子进程中必须可导入。入口点导入失败说明运行时代码损坏。
 
-2. **进程隔离守卫**：WebUI 进程（挂载 module.mcp.server_sse 的进程）不得加载 OCR
+2. **进程隔离守卫**：WebUI 进程（不挂载 module.mcp.server_sse 的进程）不得加载 OCR
    相关模块（`module.ocr.al_ocr` / `rapidocr`）。
    React API 与 OCR 分属不同进程，模型只在实际需要推理的工作进程中加载。
    旧的伪 PIL 注入已移除，本测试继续守护轻量服务进程的依赖边界。
@@ -98,13 +98,13 @@ class TestProcessIsolation(unittest.TestCase):
         )
 
     def test_webui_app_does_not_load_ocr(self):
-        # 创建完整 WebUI app（挂载 module.mcp.server_sse）后，
+        # 创建完整 WebUI app（不挂载 module.mcp.server_sse）后，
         # module.ocr.al_ocr / rapidocr 不得被加载进同一进程。
         code = (
             "import sys\n"
             "from module.api import app as webui_app\n"
             "application = webui_app.create_app(password='', manage_runtime=False)\n"
-            "assert 'module.mcp.server_sse' in sys.modules, 'module.mcp.server_sse 应已加载'\n"
+            "assert 'module.mcp.server_sse' not in sys.modules, '本地 WebUI 不应挂载 MCP'\n"
             "assert 'module.ocr.al_ocr' not in sys.modules, 'OCR 不得加载进 WebUI 进程'\n"
             "assert 'rapidocr' not in sys.modules, 'rapidocr 不得加载进 WebUI 进程'\n"
         )

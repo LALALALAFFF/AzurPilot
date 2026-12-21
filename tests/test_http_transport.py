@@ -77,7 +77,7 @@ def test_deploy_entrypoints_do_not_load_runtime_http():
 
 
 @pytest.mark.parametrize('download, asynchronous', [
-    (False, False), (True, False), (False, True), (True, True), ('update', False),
+    (False, False), (True, False), (False, True), (True, True),
 ])
 def test_first_request_uses_http3_and_correct_headers(certificate, download, asynchronous):
     async def scenario():
@@ -114,16 +114,8 @@ def test_first_request_uses_http3_and_correct_headers(certificate, download, asy
                                                   verify=str(certificate[0]))
             else:
                 def send():
-                    if download == 'update':
-                        from module.runtime.update_network import RuntimeGitOverCdnClient
-                        with patch('module.runtime.update_network._read_device_id', return_value='test-device'):
-                            session = RuntimeGitOverCdnClient._create_session(max_retries=0)
-                    else:
-                        session = http.Session(download=download)
-                    with session:
+                    with http.Session(download=download) as session:
                         session.trust_env = False
-                        if download == 'update':
-                            return session.get(url, timeout=3, verify=str(certificate[0]))
                         return session.post(url, json={'test': 1}, timeout=3, verify=str(certificate[0]))
                 response = await asyncio.to_thread(send)
             assert response.http_version == 30
@@ -191,16 +183,11 @@ def test_unavailable_quic_falls_back_to_http2_without_replaying_post(certificate
         asyncio.run(scenario())
 
 
-def test_failed_quic_endpoint_is_not_reenabled_for_a_new_session():
-    with patch.object(http, '_QUIC_CACHE', niquests.structures.QuicSharedCache(max_size=16)):
-        url = 'https://api.azurpilot.com/test'
-        http._prepare(url, {}, False)
-        # The transport deletes a capability after QUIC negotiation fails.
-        del http._QUIC_CACHE[('api.azurpilot.com', 443)]
-        with http.Session() as session:
-            with patch.object(niquests.Session, 'request', return_value=None):
-                session.get(url)
-        assert ('api.azurpilot.com', 443) not in http._QUIC_CACHE
+def test_external_requests_blocked_before_transport():
+    with http.Session() as session, patch.object(niquests.Session, 'request') as send:
+        with pytest.raises(niquests.exceptions.ConnectionError, match='External HTTP disabled'):
+            session.get('https://example.invalid/test')
+        send.assert_not_called()
 
 
 @pytest.mark.parametrize('failure', [None, 'status', 'length', 'stream'])

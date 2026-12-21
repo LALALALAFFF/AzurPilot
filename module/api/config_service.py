@@ -133,7 +133,16 @@ class ConfigService:
         self.translations = self.read_json(root / 'module/config/i18n/zh-CN.json')
         self.template = self.read_json(self.directory / 'template.json')
         from module.config.local_features import restrict_schema, mask_values
+        from module.campaign.event_break import register_breaks, SLOTS
+        register_breaks(self.args)
         restrict_schema(self.args, self.menu)
+        # 旧模板缺少出击暂停字段，从参数定义补齐，供新建和导入配置使用。
+        for task in SLOTS:
+            fields = self.args.get(task, {}).get('EventSortiePause')
+            if fields:
+                defaults = self.template.setdefault(task, {}).setdefault('EventSortiePause', {})
+                for name, spec in fields.items():
+                    defaults.setdefault(name, spec['value'])
         mask_values(self.template)
 
     @staticmethod
@@ -350,6 +359,8 @@ class ConfigService:
         translations = self.translations if language == 'zh-CN' else self.read_json(
             self.root / 'module/config/i18n' / f'{language}.json')
         from module.config.local_features import local_labels
+        from module.campaign.event_break import break_labels
+        translations['EventSortiePause'] = break_labels(language)
         local_labels(translations, language)
         return {'menu': self.menu, 'args': self.args, 'translations': translations}
 
@@ -608,7 +619,10 @@ class ConfigService:
             for change in changes:
                 task, group, arg = change.path.split('.')
                 value = self._normalize_number(self.args[task][group][arg], change.value)
-                data.setdefault(task, {}).setdefault(group, {})[arg] = value
+                fields = data.setdefault(task, {}).setdefault(group, {})
+                if group == 'EventSortiePause' and arg == 'Count' and fields.get(arg) != value:
+                    fields['Completed'] = 0
+                fields[arg] = value
                 if change.path in OPSI_EXPLORE_PROGRESS:
                     self._reset_opsi_explore_progress(data, change.path)
                 edited_groups.setdefault((task, group), set()).add(arg)

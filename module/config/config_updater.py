@@ -836,7 +836,8 @@ class ConfigUpdater:
 
     @cached_property
     def args(self):
-        return read_file(filepath_args())
+        from module.campaign.event_break import register_breaks
+        return register_breaks(read_file(filepath_args()))
 
     def config_update(self, old, is_template=False):
         """

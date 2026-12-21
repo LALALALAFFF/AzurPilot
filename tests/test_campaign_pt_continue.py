@@ -23,6 +23,7 @@ class CampaignPtContinueTests(unittest.TestCase):
         runner = runner_type(config=config, device=Mock())
         campaign = CampaignEvent(config=config, device=runner.device)
         runner.campaign = campaign
+        runner._call_fleet_rotation = Mock()
         runner.stage = stage.lower()
         runner.load_campaign = Mock()
         runner.ui_page_appear = Mock(return_value=False)
@@ -63,6 +64,30 @@ class CampaignPtContinueTests(unittest.TestCase):
     def run_twice(self, runner, stage='C2'):
         with patch.object(GemsFarming, '_initial_flagship_check_done', True):
             runner.run(stage, folder='event_20260908_cn', total=2)
+
+    def test_event_break(self):
+        from datetime import datetime, timedelta
+        now = datetime(2026, 1, 1)
+        for task in ('Event', 'Event2', 'Event3'):
+            with self.subTest(task=task):
+                runner, state, _ = self.make_runner(task, limit=0)
+                runner.config.override(EventSortiePause_Count=3, EventSortiePause_Completed=2,
+                                       EventSortiePause_Minutes=17)
+                with patch('module.config.config.current_time', return_value=now):
+                    self.run_twice(runner)
+                self.assertEqual(state['runs'], 1)
+                self.assertEqual(runner.config.modified[f'{task}.Scheduler.NextRun'], now + timedelta(minutes=17))
+                self.assertEqual(runner.config.modified[f'{task}.EventSortiePause.Completed'], 0)
+                self.assertNotIn(f'{task}.Scheduler.Enable', runner.config.modified)
+
+    def test_batch_break(self):
+        runner, _, _ = self.make_runner('Event', limit=0)
+        runner.config.override(EventSortiePause_Count=5, EventSortiePause_Completed=3,
+                               Campaign_MultipleSortiesCount=5)
+        runner.campaign.run_multiple_sorties = Mock(return_value=2)
+        runner.run('C2', folder='event_20260908_cn', total=5)
+        runner.campaign.run_multiple_sorties.assert_called_once_with(2)
+        self.assertIn('Event.Scheduler.NextRun', runner.config.modified)
 
     def test_pt_reaching_limit_prevents_next_run(self):
         for task, achievement in (

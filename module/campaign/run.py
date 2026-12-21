@@ -359,6 +359,27 @@ class CampaignRun(CampaignEvent, ShopStatus):
 
         return self.run_count > 0 and self.campaign.map_is_auto_search
 
+    def _sorties_until_break(self):
+        if self.config.task.command not in ('Event', 'Event2', 'Event3'):
+            return 0
+        count = self.config.EventSortiePause_Count
+        if count <= 0:
+            return 0
+        done = self.config.EventSortiePause_Completed
+        return count - done if isinstance(done, int) and 0 <= done < count else count
+
+    def _record_sorties(self, completed):
+        remaining = self._sorties_until_break()
+        if not remaining or completed <= 0:
+            return False
+        if completed < remaining:
+            self.config.EventSortiePause_Completed = self.config.EventSortiePause_Count - remaining + completed
+            return False
+        with self.config.multi_set():
+            self.config.EventSortiePause_Completed = 0
+            self.config.task_delay(minute=self.config.EventSortiePause_Minutes)
+        return True
+
     def after_campaign_run(self):
         """单次战役完成后的扩展钩子。"""
         pass
@@ -516,6 +537,9 @@ class CampaignRun(CampaignEvent, ShopStatus):
                     'Main', 'Main2', 'Main3', 'Event', 'Event2', 'Event3',
                     'EventA', 'EventB', 'EventC', 'EventD')
                 if batch_count and eligible and not resume_map:
+                    remaining = self._sorties_until_break()
+                    if remaining:
+                        batch_count = min(batch_count, remaining)
                     if self.campaign.get_event_pt_limit() > 0:
                         batch_count = 1
                     self.campaign._multiple_sorties_should_stop = self.config.task_switched
@@ -546,6 +570,7 @@ class CampaignRun(CampaignEvent, ShopStatus):
             for _ in range(completed_count):
                 self.after_campaign_run()
             # 结束条件
+            paused = self._record_sorties(completed_count)
             if self.triggered_stop_condition(oil_check=False):
                 break
             # 一次性关卡限制
@@ -554,6 +579,8 @@ class CampaignRun(CampaignEvent, ShopStatus):
                     logger.hr('触发一次性关卡限制')
                     self.campaign.handle_map_stop()
                     break
+            if paused:
+                break
             # 关卡循环
             if self.is_stage_loop:
                 if self.run_count >= 1:

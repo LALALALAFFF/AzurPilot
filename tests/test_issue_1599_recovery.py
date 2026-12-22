@@ -21,6 +21,7 @@ class AndroidRestartRecoveryTests(unittest.TestCase):
         self.device = Mock()
         self.device.sleep.side_effect = self.advance
         self.config = SimpleNamespace(
+            is_task_enabled=lambda task: task == 'Restart',
             Emulator_Serial='azurpilot_android',
             Emulator_ScreenshotMethod='azurpilot_android',
             Error_HandleError=True,

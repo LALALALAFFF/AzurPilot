@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
 
+from module.config.restart_policy import auto_restart_allowed
 from module.base.blas_threads import configure_blas_threads
 
 configure_blas_threads()
@@ -460,6 +461,8 @@ class AzurLaneAutoScript:
         Returns:
             bool: 重启成功返回 True，本次重启失败返回 False（调度器会继续尝试）。
         """
+        if not auto_restart_allowed(self.config):
+            return False
         if planned and not getattr(self.config, 'EmulatorManagement_ScheduledEmulatorRestart', False):
             return False
         if not planned and not getattr(self.config, 'Error_AdbOfflineRestart', False):
@@ -515,6 +518,8 @@ class AzurLaneAutoScript:
                 operation_name='模拟器停止',
             )
             time.sleep(5)
+            if not auto_restart_allowed(self.config):
+                return False
             logger.info('[AzurPilot] 正在启动模拟器...')
             started = self._emulator_op_with_timeout(
                 # consecutive_adb_offline 在函数开头已 +1，减 1 得到"本次之前
@@ -719,7 +724,7 @@ class AzurLaneAutoScript:
             except Exception:
                 scheduled = False
                 force = False
-            if scheduled and force and self._watchdog_task_name:
+            if scheduled and force and self._watchdog_task_name and auto_restart_allowed(self.config):
                 # 检查当前任务是否为敏感任务
                 task_name_camelize = inflection.camelize(self._watchdog_task_name)
                 try:
@@ -838,6 +843,8 @@ class AzurLaneAutoScript:
     def _handle_scheduled_restart_interrupt(self, command, exc=None):
         """按计划中断处理强制定时重启：不保存错误日志、不计数报错、不发错误推送。"""
         self._wait_scheduled_restart_stop()
+        if not auto_restart_allowed(self.config):
+            return 'offline_disabled'
         task_name = inflection.camelize(inflection.underscore(command)) if command else 'Alas'
         logger.hr('[AzurPilot] 计划的模拟器重启', level=1)
         logger.info(
@@ -863,6 +870,8 @@ class AzurLaneAutoScript:
 
     def _stop_emulator_for_logged_in_elsewhere(self):
         """别处登录后立即关闭模拟器并释放当前设备连接。"""
+        if not auto_restart_allowed(self.config):
+            return False
         logger.info('[AzurPilot] 正在关闭模拟器（别处登录冷却期间不重新登录）...')
         try:
             device = self.__dict__.get('device', None)
@@ -898,6 +907,8 @@ class AzurLaneAutoScript:
 
     def _start_emulator_after_logged_in_elsewhere(self):
         """别处登录等待结束后重新启动模拟器并重置设备会话。"""
+        if not auto_restart_allowed(self.config):
+            return False
         logger.info('[AzurPilot] 正在重新启动模拟器...')
         try:
             device = self.__dict__.get('device', None)
@@ -935,6 +946,9 @@ class AzurLaneAutoScript:
     def _handle_logged_in_elsewhere_interrupt(self, command, exc=None):
         """处理账号在别处登录中断：关闭模拟器、记录等待截止时间，不计入报错。"""
         task_name = inflection.camelize(inflection.underscore(command)) if command else 'Alas'
+        if not auto_restart_allowed(self.config):
+            logger.warning('[AzurPilot] 别处登录，自动重启已关闭，保留现场')
+            return 'offline_disabled'
         wait_minutes = self._get_logged_in_elsewhere_wait_minutes()
         now_local = current_time()
         resume_local = now_local + timedelta(minutes=wait_minutes)
@@ -960,6 +974,8 @@ class AzurLaneAutoScript:
                     logger.info('[AzurPilot] 别处登录等待期间该功能已关闭，提前结束等待并重启模拟器')
                     break
         self._logged_in_elsewhere_until = None
+        if not auto_restart_allowed(self.config):
+            return False
         logger.hr('[AzurPilot] 别处登录等待结束，重启模拟器进入游戏', level=1)
         self._start_emulator_after_logged_in_elsewhere()
         self.is_first_task = False
@@ -989,10 +1005,11 @@ class AzurLaneAutoScript:
             task_name (str): 当前任务名。
         """
         is_scheduled = reason == 'force_scheduled_restart'
-        if is_scheduled and not (getattr(self.config, 'EmulatorManagement_ScheduledEmulatorRestart', False)
+        if is_scheduled and not (auto_restart_allowed(self.config)
+                                 and getattr(self.config, 'EmulatorManagement_ScheduledEmulatorRestart', False)
                                  and getattr(self.config, 'EmulatorManagement_ForceScheduledRestart', False)):
             return
-        if not is_scheduled and (not self.config.Error_HandleError
+        if not is_scheduled and (not auto_restart_allowed(self.config) or not self.config.Error_HandleError
                                  or not getattr(self.config, 'Error_AdbOfflineRestart', False)):
             logger.critical(
                 f'[AzurPilot][监护] 任务 `{task_name}` 运行超时，故障重启未开启，'
@@ -1070,6 +1087,8 @@ class AzurLaneAutoScript:
         Returns:
             bool: 启动成功返回 True，失败返回 False。
         """
+        if not auto_restart_allowed(self.config):
+            return False
         logger.hr('[AzurPilot] 长时间等待后启动模拟器', level=1)
         try:
             from module.device.platform import Platform
@@ -1158,6 +1177,8 @@ class AzurLaneAutoScript:
         from module.device.device import Device
         from module.handler.login import LoginHandler
 
+        if not auto_restart_allowed(self.config):
+            return False
         start = current_time()
         try:
             if cold:
@@ -1371,7 +1392,10 @@ class AzurLaneAutoScript:
     def _check_error_recovery(self, command, error):
         """异常处理关闭时保留错误现场并退出，禁止进入自动恢复分支。"""
         if self.config.Error_HandleError:
-            return
+            if auto_restart_allowed(self.config):
+                return
+            logger.warning(f'[AzurPilot] {type(error).__name__}，自动重启已关闭，停止脚本，保留游戏和模拟器现场')
+            raise SystemExit(1)
 
         logger.exception_context(
             title='异常处理已关闭，停止运行', exc=error,
@@ -1514,6 +1538,9 @@ class AzurLaneAutoScript:
         except GameNotRunningError as e:
             if self._consume_scheduled_restart(e) is not None:
                 return self._handle_scheduled_restart_interrupt(command, e)
+            if self.config.Error_HandleError and not auto_restart_allowed(self.config):
+                logger.warning('[AzurPilot] 游戏未运行，自动重启已关闭，停止调度并保留模拟器现场')
+                return 'offline_disabled'
             self._check_error_recovery(command, e)
             # 游戏未运行先重启游戏；反复退出说明仅重启游戏未能恢复环境。
             logger.error_context(
@@ -1921,6 +1948,8 @@ class AzurLaneAutoScript:
     def restart(self):
         """执行游戏客户端重启任务。"""
         from module.handler.login import LoginHandler
+        if not auto_restart_allowed(self.config):
+            return False
         if self.delay_due_restart():
             return
         login = LoginHandler(self.config, device=self.device)
@@ -2007,6 +2036,8 @@ class AzurLaneAutoScript:
             logger.info('[AzurPilot] 应用已在运行，前往主页面')
             UI(self.config, device=self.device).ui_goto_main()
         else:
+            if not auto_restart_allowed(self.config):
+                return
             logger.info('[AzurPilot] 应用未运行，启动应用并前往主页面')
             LoginHandler(self.config, device=self.device).app_start()
             UI(self.config, device=self.device).ui_goto_main()
@@ -2465,6 +2496,8 @@ class AzurLaneAutoScript:
 
     def _restart_emulator_for_task(self, task):
         """任务再次需要模拟器恢复时检查上限，重启完成后才累计一次。"""
+        if not auto_restart_allowed(self.config):
+            return False
         task = inflection.camelize(inflection.underscore(task))
         if task in ('GotoMain', 'SchedulerRefresh', 'OilControl'):
             # 等待导航和资源检查没有独立任务排期，保持原有系统恢复流程。
@@ -2623,6 +2656,9 @@ class AzurLaneAutoScript:
                 logger.info(f'[AzurPilot] 等待直到 {task.next_run} 执行任务 `{task.command}`')
                 self.is_first_task = False
                 method = self.config.Optimization_WhenTaskQueueEmpty
+                allow_restart = auto_restart_allowed(self.config)
+                if not allow_restart and method == 'close_game':
+                    method = 'stay_there'
                 wait_duration = task.next_run - current_time()
                 warmup_enable = bool(getattr(self.config, 'Optimization_WarmupEnable', True))
 
@@ -2637,7 +2673,7 @@ class AzurLaneAutoScript:
                     return task.next_run - current_time() > timedelta(seconds=lead)
 
                 if (
-                    self.config.Optimization_CloseEmulatorDuringLongWait
+                    allow_restart and self.config.Optimization_CloseEmulatorDuringLongWait
                     and wait_duration > timedelta(hours=3)
                     and 'device' in self.__dict__ and self.device.emulator_instance is not None  # 远程设备（无线 ADB / SSH）没有本地模拟器实例可管理，跳过关闭流程，走常规等待逻辑
                 ):
@@ -2860,8 +2896,9 @@ class AzurLaneAutoScript:
                 if self.checker.is_recovered():
                     # 服务器恢复后强制刷新配置，修复阻塞期间配置未更新的问题
                     del_cached_property(self, 'config')
-                    logger.info('[AzurPilot] 服务器或网络已恢复。重启游戏客户端')
-                    self.config.task_call('Restart')
+                    if auto_restart_allowed(self.config):
+                        logger.info('[AzurPilot] 服务器或网络已恢复。重启游戏客户端')
+                        self.config.task_call('Restart')
                 # 若运行监护已触发强制定时重启但上一任务恰好在断连前自然结束，
                 # 在选择下一个任务前直接完成重启，避免下一任务命中设备离线报错。
                 pending_scheduled = self._consume_scheduled_restart()
@@ -2871,7 +2908,7 @@ class AzurLaneAutoScript:
                     del_cached_property(self, 'config')
                     continue
                 # 检查计划的模拟器重启（在任务之间，不会中断正在运行的任务）
-                if self.config.EmulatorManagement_ScheduledEmulatorRestart:
+                if self.config.EmulatorManagement_ScheduledEmulatorRestart and auto_restart_allowed(self.config):
                     elapsed_hours = (time.monotonic() - self.last_emulator_restart_time) / 3600
                     interval = self.config.EmulatorManagement_RestartIntervalHours
                     if elapsed_hours >= interval:
@@ -2895,6 +2932,10 @@ class AzurLaneAutoScript:
 
                 # 获取任务
                 task = self.get_next_task()
+                if task == 'Restart' and not auto_restart_allowed(self.config):
+                    logger.warning('[AzurPilot] 重启已关闭，停止调度，不执行残留的重启请求')
+                    self._stop_daily_summary_scheduler()
+                    return False
                 if task == 'Restart':
                     # 即使存在旧的冷却记录，也必须放行重启；敏感任务检查仍由恢复入口执行。
                     self.task_restart_delays.pop(task, None)
@@ -3045,7 +3086,8 @@ class AzurLaneAutoScript:
                 if task == 'Restart' or success is True or int(self.config.Error_TaskRestartLimit) <= 0:
                     self._record_task_restart(task, success)
 
-                if failed >= 3 and not getattr(self.config, 'Error_AdbOfflineRestart', False):
+                if failed >= 3 and (not getattr(self.config, 'Error_AdbOfflineRestart', False)
+                                    or not auto_restart_allowed(self.config)):
                     logger.warning(f'任务 {task} 连续失败，已禁用故障重启，停止调度并保留模拟器现场')
                     self._stop_daily_summary_scheduler()
                     return False
@@ -3111,7 +3153,9 @@ class AzurLaneAutoScript:
             except Exception as e:
                 if isinstance(e, GameLoggedInElsewhereError):
                     self.is_first_task = False
-                    self._handle_logged_in_elsewhere_interrupt(task or 'Alas', e)
+                    if self._handle_logged_in_elsewhere_interrupt(task or 'Alas', e) == 'offline_disabled':
+                        self._stop_daily_summary_scheduler()
+                        return False
                     del_cached_property(self, 'config')
                     continue
                 if self._consume_scheduled_restart(e) is not None:

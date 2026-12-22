@@ -837,6 +837,8 @@ class OSMap(MapEventResumeMixin, OSFleet, Map, GlobeCamera, StorageHandler, Stra
         # 手动重启游戏而非通过 'task_call'
         # 当前任务不会中断
         reset_resource_caches(self)
+        from module.config.restart_policy import require_auto_restart
+        require_auto_restart(self.config)
         self.device.app_stop()
         self.device.app_start()
         LoginHandler(self.config, self.device).handle_app_login()
@@ -2304,6 +2306,8 @@ class OSMap(MapEventResumeMixin, OSFleet, Map, GlobeCamera, StorageHandler, Stra
                 except Exception as rec_e:
                     logger.debug(f"[大世界] 软恢复过程出现异常: {rec_e}")
                 if try_idx == 1:
+                    from module.config.restart_policy import require_auto_restart
+                    require_auto_restart(self.config)
                     logger.warning("[大世界] 软恢复失败，尝试重启应用以恢复状态")
                     try:
                         reset_resource_caches(self)

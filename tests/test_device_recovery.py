@@ -97,6 +97,15 @@ class TestDeviceInitializationRecovery(unittest.TestCase):
         self.assertEqual(connect.call_count, 4)
         self.assertEqual(start.call_args_list, [call(failures=0), call(failures=1), call(failures=2)])
 
+    def test_disabled_restart_blocks_automatic_emulator_start(self):
+        self.device.config.is_task_enabled.return_value = False
+        self.device.config.Error_AdbOfflineRestart = True
+        with patch('module.device.connection.Connection.__init__', side_effect=EmulatorNotRunningError('offline')), \
+                patch.object(Device, 'emulator_start') as start:
+            with self.assertRaises(EmulatorNotRunningError):
+                Device.__init__(self.device, self.device.config)
+        start.assert_not_called()
+
     def test_disabled_auto_start_propagates_first_offline_error(self):
         offline = EmulatorNotRunningError('设备离线')
         with (

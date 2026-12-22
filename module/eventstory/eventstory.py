@@ -76,6 +76,8 @@ class EventStory(EventStoryBase):
             return
 
         if not self.device.app_is_running():
+            from module.config.restart_policy import require_auto_restart
+            require_auto_restart(self.config)
             logger.warning('Game is not running, start it')
             self.app_start()
 

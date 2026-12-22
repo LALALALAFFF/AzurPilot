@@ -16,6 +16,9 @@ class GameManager(LoginHandler):
 
     def run(self):
         """执行游戏管理任务：停止游戏进程，并根据配置决定是否立即重启。"""
+        if self.config.GameManager_AutoRestart:
+            from module.config.restart_policy import require_auto_restart
+            require_auto_restart(self.config)
         logger.hr('强制停止碧蓝航线', level=1)
         self.device.app_stop()
         logger.info('[守护-管理] 强制停止完成')

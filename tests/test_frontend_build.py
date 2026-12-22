@@ -15,6 +15,14 @@ from deploy.frontend import ensure_frontend, npm_command, source_fingerprint
 class FrontendLockfileTests(unittest.TestCase):
     """安装依赖前检查锁文件，避免开发者的镜像配置被固化进仓库。"""
 
+    @unittest.skipUnless(os.name == 'posix', 'Finder uses POSIX paths')
+    def test_finder_finds_node_for_npm_and_children(self):
+        with patch('deploy.frontend.sys.platform', 'darwin'), patch.dict(os.environ, PATH='/usr/bin:/bin'), \
+                patch('deploy.frontend.shutil.which', return_value=None), \
+                patch('deploy.frontend.os.access', side_effect=lambda path, mode: path.startswith('/usr/local/bin/')):
+            self.assertEqual(npm_command(), ['/usr/bin/env', 'PATH=/usr/local/bin:/usr/bin:/bin', '/usr/local/bin/npm'])
+            self.assertEqual(os.environ['PATH'], '/usr/bin:/bin')
+
     def test_resolved_urls_use_official_registry(self):
         path = Path(__file__).resolve().parents[1] / 'frontend/package-lock.json'
         packages = json.loads(path.read_text(encoding='utf-8'))['packages']

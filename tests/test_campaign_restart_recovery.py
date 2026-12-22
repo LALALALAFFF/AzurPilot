@@ -27,6 +27,7 @@ from tests.test_auto_search_defeat import ScreenReplay, retreat_frames, screen
 
 def make_config():
     return SimpleNamespace(
+        is_task_enabled=lambda task: task == 'Restart',
         config_name='isolated-recovery', task=SimpleNamespace(command='Main'),
         Campaign_Name='16-4', Campaign_Event='campaign_main', Campaign_Mode='normal',
         Campaign_ContinueAfterRestart=True, Campaign_UseClearMode=True, Campaign_UseAutoSearch=True,

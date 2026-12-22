@@ -93,6 +93,7 @@ class TestLoggedInElsewhereRuntime(unittest.TestCase):
         script._daily_summary_enabled = False
         script.stop_event = None
         script.config = SimpleNamespace(
+            is_task_enabled=lambda task: task == 'Restart',
             Error_HandleError=handle_error,
             Error_TaskRestartLimit=3,
             Error_OnePushConfig='provider: null',

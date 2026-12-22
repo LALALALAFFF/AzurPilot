@@ -42,6 +42,12 @@ def npm_command():
         RuntimeError: 当缺少 Node.js 或未找到 npm-cli.js 时抛出。
     """
     npm = shutil.which('npm')
+    if sys.platform == 'darwin' and os.name == 'posix' and (not npm or not shutil.which('node')):
+        # Finder 不读取 shell 配置。npm 和构建脚本都要能通过 PATH 找到 node。
+        for directory in ('/opt/homebrew/bin', '/usr/local/bin'):
+            if all(os.access(os.path.join(directory, tool), os.X_OK) for tool in ('node', 'npm')):
+                path = os.pathsep.join((directory, os.environ.get('PATH') or os.defpath))
+                return ['/usr/bin/env', f'PATH={path}', os.path.join(directory, 'npm')]
     if not npm:
         raise RuntimeError('前端需要构建，请安装 Node.js 22.12+，在 frontend 中运行 npm install 和 npm run build')
     if os.name != 'nt':

@@ -568,6 +568,8 @@ class LoginHandler(UI):
             restart_tries = 1  # 无帧交还调度器退避，不在一轮内连续杀掉刚启动的应用。
         clear_cache = getattr(self.config, 'Restart_ClearCache', False)
         for i in range(restart_tries):
+            from module.config.restart_policy import require_auto_restart
+            require_auto_restart(self.config)
             logger.info(f"[重启] 应用重启尝试 {i + 1}/{restart_tries}...")
             # 启用硬超时时，用 _call_with_restart_deadline 包装 app_stop/app_start，
             # 防止 atx-agent 异常时 u2 HTTP 调用无限挂起导致
@@ -583,6 +585,7 @@ class LoginHandler(UI):
             if clear_cache:
                 self.device.app_clear()
             self.device.sleep(3)
+            require_auto_restart(self.config)
             if op_timeout_enabled:
                 self._call_with_restart_deadline(
                     self.device.app_start,

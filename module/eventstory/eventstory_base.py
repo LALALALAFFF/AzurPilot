@@ -196,7 +196,8 @@ class EventStoryBase(CampaignUI, Combat, LoginHandler):
             result = self.event_story()
             if result == 'battle':
                 logger.hr('Event Story Battle', level=2)
-                if self.allow_event_battle_kill_game:
+                from module.config.restart_policy import auto_restart_allowed
+                if self.allow_event_battle_kill_game and auto_restart_allowed(self.config):
                     # 旧活动允许通过重启跳过剧情战。
                     self.config.override(Error_HandleError=True)
                     self.app_stop()
@@ -242,6 +243,8 @@ class EventStoryBase(CampaignUI, Combat, LoginHandler):
             return
 
         if not self.device.app_is_running():
+            from module.config.restart_policy import require_auto_restart
+            require_auto_restart(self.config)
             logger.warning('Game is not running, start it')
             self.app_start()
 

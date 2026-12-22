@@ -238,6 +238,8 @@ class MapEventHandler(EnemySearchingHandler):
                 logger.warning('[大世界处理-事件] 等待剧情选项超时')
                 self._story_timeout.reset()
 
+                from module.config.restart_policy import require_auto_restart
+                require_auto_restart(self.config)
                 # 重启应用
                 reset_resource_caches(self)
                 self.device.app_stop()

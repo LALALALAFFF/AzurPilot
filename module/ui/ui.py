@@ -287,7 +287,8 @@ class UI(InfoHandler):
                 self.device.get_orientation()
                 orientation_timer.reset()
 
-        if not recover_unknown:
+        from module.config.restart_policy import auto_restart_allowed
+        if not recover_unknown or not auto_restart_allowed(self.config):
             logger.warning('[UI] 未知页面，已禁止自动重启游戏')
             raise GamePageUnknownError('[UI] 无法识别当前页面')
 
